@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Данные и состояние AI Journal. Реальные каталоги размещаются вне репозитория.
+runtime/
+vault/
+.obsidian/
+input/
+snapshots/
+runs/
+staging/
+exports/
+state.json
+conversations.json
+chat.html
+
+# Локальные настройки и секреты
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.toml
+*.local.yaml
+*.local.yml
+config.local.*
+sources.local.*
+secrets/
+secrets.*
+credentials.json
+auth.json
+*.pem
+*.key
