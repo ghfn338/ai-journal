@@ -19,8 +19,9 @@ def _now() -> str:
 
 def _current(view: storage.View, project: str) -> list[dict]:
     fields = ("knowledge_id", "content", "project", "kind", "status", "review_status")
-    return [dict({k: history[-1][k] for k in fields}, version=len(history))
-            for history in view.notes.values() if history[-1]["project"] == project]
+    return [dict({k: history[-1][k] for k in fields}, version=len(history),
+                 **{k: v for k, v in view.topics.get(key, {}).items() if k != "filename"})
+            for key, history in view.notes.items() if history[-1]["project"] == project]
 
 
 def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,

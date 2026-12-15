@@ -171,16 +171,23 @@ def _command(executable: Path, job: Path, auth_home: Path, catalog: Path) -> lis
     return [*args, "-"]
 
 
-def _is_native_reconnect(message: str) -> bool:
-    return (isinstance(message, str) and message.startswith("Reconnecting...")
+def _is_native_reconnect(message: object) -> bool:
+    if not isinstance(message, str):
+        return False
+    timeout = re.fullmatch(r"Reconnecting\.\.\. ([1-9][0-9]*)/([1-9][0-9]*) \(request timed out\)", message)
+    if timeout:
+        attempt, total = timeout.groups()
+        return (len(attempt), attempt) <= (len(total), total)
+    return (message.startswith("Reconnecting...")
             and "wss://chatgpt.com/backend-api/codex/responses" in message)
 
 
 def _is_native_https_fallback(message: object) -> bool:
     if not isinstance(message, str):
         return False
-    notice = "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
-    if message == notice:
+    prefix = "Falling back from WebSockets to HTTPS transport. "
+    notice = prefix + "unexpected status 403 Forbidden"
+    if message in (notice, prefix + "request timed out"):
         return True
     return re.fullmatch(
         re.escape(notice) + r":\s*<html(?:\s|>)[\s\S]*, url: "
@@ -238,6 +245,12 @@ def _redacted_error_message(value: object) -> str:
     return cleaned[:800] + ("..." if len(cleaned) > 800 else "")
 
 
+def _error_detail(message: object) -> str:
+    if os.environ.get("AI_JOURNAL_DEMO_ERROR_DETAIL") != "1":
+        return ""
+    return ": " + _redacted_error_message(message)
+
+
 def _read_events(raw: bytes, elapsed: float) -> ModelResult:
     answers = []
     phase = "thread"
@@ -254,9 +267,11 @@ def _read_events(raw: bytes, elapsed: float) -> ModelResult:
                 if kind == "turn.started":
                     phase = "items"
                     continue
-            if (phase in {"startup", "items"} and kind == "error"
-                    and _is_native_reconnect(event.get("message", ""))):
-                continue
+            if kind == "error":
+                message = event.get("message")
+                if phase in {"startup", "items"} and _is_native_reconnect(message):
+                    continue
+                raise AgentError("Codex rejected top-level error" + _error_detail(message))
             if phase != "items":
                 raise AgentError("Codex events arrived outside a single ordered turn")
             if kind == "turn.completed":
@@ -275,9 +290,8 @@ def _read_events(raw: bytes, elapsed: float) -> ModelResult:
                                     "mcp_tool_call", "web_search", "collab_tool_call")
                 label = item_kind if item_kind in diagnostic_types else "unrecognized item type"
                 detail = ""
-                if (item_kind == "error" and kind == "item.completed"
-                        and os.environ.get("AI_JOURNAL_DEMO_ERROR_DETAIL") == "1"):
-                    detail = ": " + _redacted_error_message(item.get("message"))
+                if item_kind == "error" and kind == "item.completed":
+                    detail = _error_detail(item.get("message"))
                 raise AgentError(f"Codex emitted an unexpected tool or item event: {kind}/{label}{detail}")
             if kind == "item.completed" and item["type"] == "agent_message":
                 answers.append(item["text"].encode("utf-8"))

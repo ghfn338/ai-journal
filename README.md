@@ -90,8 +90,20 @@ local data. Open that directory in Obsidian and start at AI Journal.md.
 python -m ai_journal present --runtime C:/demo/runtime --vault C:/demo/managed --output C:/demo/reading
 ~~~
 
-Run the same command after an update to refresh the presentation. An unchanged
-database reuses its existing presentation. A pending transaction prevents
-publication. Pass --prune to remove obsolete, unmodified generated sets.
-The current set and user files are retained. Keep the original runtime and
-managed vault available for the source and canonical links.
+Run the same command with the same absolute output directory after each
+update. Open that directory once in Obsidian. The reading vault exposes
+Projects, Personal Knowledge, the daily journal, and Needs Attention.
+Set the source's project to @personal in the existing source configuration
+for personal knowledge.
+
+The inventory and recovery journal are kept in the canonical runtime. Each
+changed page is replaced individually. During publication Obsidian can see
+an intermediate set. The next run rolls back an unfinished publication before
+retrying it, or completes cleanup after a committed publication. User files,
+including .obsidian, are outside the inventory. A modified generated file or
+a path already used by a user file stops publication. Keep the original
+runtime and managed vault available for source and canonical links.
+
+If every generated page was lost, run the same command with --rebuild to
+restore the set in place. The flag refuses if any previously managed path
+still contains a file. Obsidian settings and unmanaged notes stay in place.

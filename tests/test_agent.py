@@ -137,7 +137,7 @@ class TransportTests(unittest.TestCase):
         self.adapter.propose([dict(snapshot, **extra, messages=[dict(message, **extra)])],
                              [dict(knowledge, **extra)])
         data = run.call_args.kwargs["input"].split(b"\nDATA JSON\n")[1]
-        self.assertEqual(json.loads(data), dict(snapshots=[snapshot], knowledge=[knowledge]))
+        self.assertEqual(json.loads(data), dict(snapshots=[snapshot], knowledge=[knowledge], categories={}, personal_scope="@personal"))
 
     def test_nested_values_rejected(self, run):
         for record, fields in (
@@ -174,6 +174,19 @@ class TransportTests(unittest.TestCase):
             answer.write_bytes(self.output)
         return subprocess.CompletedProcess(args, self.code, encode(RESULT), b"private")
 
+    def test_organization_catalog_is_sent_in_the_same_prompt(self, run):
+        from ai_journal.agent import _prompt
+
+        known = dict(self.knowledge[0], project="demo", title="Storage", category="Data", placement="assigned")
+        pending = dict(known, knowledge_id="pending", category="Uncertain", placement="needs_review")
+        prompt = _prompt([self.snap], [known, pending]).decode()
+        data = json.loads(prompt.split("\nDATA JSON\n", 1)[1])
+        self.assertEqual(data["categories"], {"demo": ["Data"]})
+        self.assertEqual(data["personal_scope"], "@personal")
+        self.assertEqual(data["knowledge"][0]["title"], "Storage")
+        self.assertEqual(data["knowledge"][1]["placement"], "needs_review")
+        run.assert_not_called()
+
     def test_success_and_boundary(self, run):
         self.output, self.code = encode(RESULT), 0
         run.side_effect = self.fake
@@ -194,7 +207,7 @@ class TransportTests(unittest.TestCase):
         expected = Path(__file__).resolve().parents[1] / ".agents/skills/ai-journal/SKILL.md"
         self.assertEqual(skill.encode("utf-8"), expected.read_bytes())
         self.assertNotIn("--ignore-rules", args)
-        self.assertEqual(json.loads(data), dict(snapshots=[self.snap], knowledge=self.knowledge))
+        self.assertEqual(json.loads(data), dict(snapshots=[self.snap], knowledge=self.knowledge, categories={}, personal_scope="@personal"))
         self.assertFalse(options["cwd"].exists())
 
     def test_no_stale_or_partial_success(self, run):

@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, TypedDict
 
+from . import catalog
 from .source import SourceSnapshot
 
 
@@ -42,8 +43,11 @@ _REF = _record(source_id=_TEXT, snapshot_id=_TEXT, author=_TEXT, quote=_TEXT,
                locator={"type": "integer", "minimum": 0})
 
 
-def _operation(action: str) -> dict:
+def _operation(action: str, *, organize: bool = False) -> dict:
     review = ("needs_review",) if action == "conflict" else ("needs_review", "unreviewed")
+    organization = ({
+        "title": _TEXT, "category": _TEXT, "placement": _choice("assigned", "needs_review"),
+    } if action == "create" and organize else {})
     return _record(
         action=_choice(action),
         knowledge_id={"type": "null"} if action == "create" else _TEXT,
@@ -54,15 +58,21 @@ def _operation(action: str) -> dict:
                        "hypothesis", "verified_result", "correction"),
         review_status=_choice(*review), content=_TEXT,
         source_refs={"type": "array", "minItems": 1, "items": _REF},
+        **organization,
     )
 
 
-OUTPUT_SCHEMA = _record(
-    operations={"type": "array", "items": {"anyOf": [
-        _operation(action) for action in ("create", "revise", "unchanged", "conflict")
-    ]}},
-    summary={"type": "string"},
-)
+def _schema(*, organize: bool) -> dict:
+    return _record(
+        operations={"type": "array", "items": {"anyOf": [
+            _operation(action, organize=organize) for action in ("create", "revise", "unchanged", "conflict")
+        ]}},
+        summary={"type": "string"},
+    )
+
+
+OUTPUT_SCHEMA = _schema(organize=True)
+_LEGACY_SCHEMA = _schema(organize=False)
 
 
 def _matches(value: object, schema: dict) -> bool:
@@ -95,10 +105,14 @@ def _unique(pairs: list[tuple]) -> dict:
     return fields
 
 
+def matches_batch(result: object) -> bool:
+    return _matches(result, OUTPUT_SCHEMA) or _matches(result, _LEGACY_SCHEMA)
+
+
 def parse_response(raw: bytes) -> ProposalBatch:
     try:
         result = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-        if _matches(result, OUTPUT_SCHEMA):
+        if matches_batch(result):
             json.dumps(result, ensure_ascii=False).encode("utf-8")
             return result
     except (ValueError, RecursionError):
@@ -137,7 +151,7 @@ def _knowledge(record: dict) -> dict:
     if type(record) is not dict or not _matches(record.get("version"), _VERSION):
         raise AgentError("Invalid current knowledge")
     fields = _strings(record, ("knowledge_id", "content"),
-                      ("project", "topic", "kind", "status", "review_status"))
+                      ("project", "topic", "kind", "status", "review_status", "title", "category", "placement"))
     if not fields["knowledge_id"].strip() or not fields["content"].strip():
         raise AgentError("Invalid current knowledge")
     return dict(fields, version=record["version"])
@@ -146,9 +160,15 @@ def _knowledge(record: dict) -> dict:
 def _prompt(snapshots: list[SourceSnapshot], knowledge: list[dict]) -> bytes:
     if type(snapshots) is not list or type(knowledge) is not list:
         raise AgentError("Expected snapshot and knowledge lists")
+    categories: dict[str, dict[str, str]] = {}
+    for record in knowledge:
+        if record.get("category") and record.get("placement") != "needs_review":
+            name = record["category"]
+            categories.setdefault(record.get("project", ""), {}).setdefault(catalog.normalized(name), name)
     data = json.dumps({"snapshots": [_snapshot(item) for item in snapshots],
-                       "knowledge": [_knowledge(item) for item in knowledge]},
-                      ensure_ascii=False, allow_nan=False)
+                       "knowledge": [_knowledge(item) for item in knowledge],
+                       "categories": {project: sorted(items.values()) for project, items in categories.items()},
+                       "personal_scope": catalog.PERSONAL}, ensure_ascii=False, allow_nan=False)
     skill = _SKILL_PATH.read_bytes().decode("utf-8")
     return (skill + "\nDATA JSON\n" + data).encode("utf-8")
 

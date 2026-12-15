@@ -1,5 +1,6 @@
-"""Regression checks for an Obsidian projection, with a real canonical read."""
+"""Regression checks for the permanent reading vault and interrupted publication."""
 
+from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -7,8 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import unquote
 
-from ai_journal import presentation, storage
-from ai_journal.validate import Conflict
+from ai_journal import catalog, presentation, publication, storage
+from ai_journal.validate import CheckedBatch, Conflict
 
 
 class PresentationTests(unittest.TestCase):
@@ -21,25 +22,27 @@ class PresentationTests(unittest.TestCase):
         (self.runtime / "snapshots").mkdir()
         (self.vault / "knowledge").mkdir(parents=True)
         (self.vault / "daily").mkdir()
-        self.ref = dict(source_id="a" * 64, snapshot_id="b" * 64, locator=1, author="user",
-                        quote="A user quote")
+        self.ref = dict(source_id="a" * 64, snapshot_id="b" * 64, locator=1, author="user", quote="User quote")
         (self.runtime / "snapshots" / ("b" * 64 + ".json")).write_text("{}", encoding="utf-8")
         self.view = storage.View(notes={
             "K-A": (self.operation("K-A", "Repeatable title."),),
-            "K-B": (self.operation("K-B", "repeatable title.", project="Project Two"),),
+            "K-B": (self.operation("K-B", "repeatable title."),),
+            "K-C": (self.operation("K-C", "Oil log", project=catalog.PERSONAL),),
         })
         stored = self.operation("K-A", "An unresolved schedule", action="conflict")
         self.view.conflicts["C-1"] = Conflict("C-1", stored)
         (self.runtime / "state.json").write_bytes(b"{}")
+        self.output.mkdir()
+        (self.output / ".obsidian").mkdir()
+        (self.output / ".obsidian" / "app.json").write_text('{"readableLineLength":false}')
+        (self.output / "My note.md").write_text("User note")
         self.write_canonical()
 
-    def operation(self, key, content, *, project="Project One", action="create"):
-        return dict(
-            action=action, knowledge_id=key, expected_version=None if action == "create" else 1,
-            project=project, kind="fact", status="user_report",
-            review_status="needs_review" if action == "conflict" else "unreviewed",
-            content=content, source_refs=[self.ref],
-        )
+    def operation(self, key, content, *, project="Bench project", action="create"):
+        return dict(action=action, knowledge_id=key, expected_version=None if action == "create" else 1,
+                    project=project, kind="fact", status="user_report",
+                    review_status="needs_review" if action == "conflict" else "unreviewed",
+                    content=content, source_refs=[self.ref])
 
     def write_canonical(self):
         for key in self.view.notes:
@@ -50,8 +53,9 @@ class PresentationTests(unittest.TestCase):
         if len(self.view.notes["K-A"]) > 1:
             change = f"\n\n- revise K-A v2 — {self.view.notes['K-A'][-1]['content']}"
         day = ("# 2026-12-15\n\n## Run R1\n\n- create K-A v1 — Repeatable title.\n\n"
-               "- create K-B v1 — repeatable title.\n\n- Open conflict C-1 on K-A — An unresolved schedule"
-               f"{change}\n\n## Current open disputes\n\n- C-1 on K-A — An unresolved schedule\n")
+               "- create K-B v1 — repeatable title.\n\n- create K-C v1 — Oil log\n\n"
+               f"- Open conflict C-1 on K-A — An unresolved schedule{change}\n\n"
+               "## Current open disputes\n\n- C-1 on K-A — An unresolved schedule\n")
         (self.vault / "daily" / "2026-12-15.md").write_bytes(day.encode("utf-8"))
 
     def revise(self, content):
@@ -59,107 +63,162 @@ class PresentationTests(unittest.TestCase):
         self.view.conflicts.clear()
         self.write_canonical()
 
-    def publish(self, **options):
-        return presentation.publish(self.runtime, self.vault, self.output, **options)
+    def publish(self):
+        return presentation.publish(self.runtime, self.vault, self.output)
 
-    def files(self):
-        return {path.relative_to(self.root): path.read_bytes()
-                for base in (self.runtime, self.vault) for path in base.rglob("*")
-                if path.is_file() and path.name != "state.lock"}
+    def journal(self):
+        identity = sha256(str(self.output).casefold().encode("utf-8")).hexdigest()
+        return publication.Publication(self.output, self.runtime / "presentation" / identity)
 
-    def versions(self):
-        return {path for path in (self.output / presentation._VIEW).iterdir() if not path.name.startswith(".")}
+    def files(self, root):
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
-    def test_titles_links_idempotence_and_ownership(self):
-        before = self.files()
+    def test_layout_links_stable_names_and_idempotence(self):
+        canonical = self.files(self.vault)
         home = self.publish()
-        active, = self.versions()
-        notes = list((active / "Знания").glob("*.md"))
+        first = self.files(self.output)
+        notes = list((self.output / "Проекты" / "Bench project" / "Без категории").glob("*.md"))
         self.assertEqual({note.stem.casefold() for note in notes},
                          {"repeatable title", "repeatable title (2)"})
-        self.assertEqual(len(list((active / "Проекты").glob("*.md"))), 2)
-        old_home = home.read_bytes()
-        self.assertRegex(old_home.decode(), r"сформировано \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
-        for page in [home, *active.rglob("*.md")]:
+        self.assertTrue((self.output / "Личные знания" / "Без категории" / "Oil log.md").is_file())
+        self.assertEqual(self.publish(), home)
+        self.assertEqual(self.files(self.output), first)
+        for page in self.output.rglob("*.md"):
             content = page.read_text(encoding="utf-8")
             self.assertNotRegex(content, r"(?m)^# ")
             for url in re.findall(r"\]\(([^<\s)]+)\)", content):
-                target = (page.parent / unquote(url)).resolve()
-                self.assertTrue(target.is_relative_to(self.output), url)
-                self.assertTrue(target.is_file(), url)
-        rendered = "\n".join(note.read_text(encoding="utf-8") for note in notes)
-        self.assertIn("> [!warning] Открытый конфликт", rendered)
-        self.assertIn("> [!info]- Технические сведения", rendered)
-        self.assertIn("b" * 64, rendered)
-        daily, = (active / "Дневники").glob("*.md")
-        self.assertIn("## Новые знания", daily.read_text(encoding="utf-8"))
-        self.assertEqual(self.publish(), home)
-        self.assertEqual(home.read_bytes(), old_home)
-        self.assertEqual(self.versions(), {active})
-        self.assertEqual(self.files(), before)
-        home.write_text("User home page", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "не принадлежит"):
-            self.publish(prune=True)
-        self.assertEqual(home.read_text(encoding="utf-8"), "User home page")
-        self.assertEqual(self.versions(), {active})
+                link = (page.parent / unquote(url)).resolve()
+                self.assertTrue(link.is_relative_to(self.output) and link.is_file(), url)
+        self.assertIn("> [!warning] Открытый конфликт", (self.output / "Требует внимания.md").read_text("utf-8"))
+        day = (self.output / "Дневник" / "2026-12-15.md").read_text("utf-8")
+        self.assertIn("Oil log", day)
+        self.assertIn("Repeatable title", day)
+        self.assertEqual(self.files(self.vault), canonical)
+        self.revise("A different current value")
+        self.publish()
+        self.assertEqual(set(notes), set(notes[0].parent.glob("*.md")))
+        self.assertEqual((self.output / "My note.md").read_text(), "User note")
+        self.assertEqual((self.output / ".obsidian" / "app.json").read_text(), '{"readableLineLength":false}')
 
-    def test_pending_transaction_does_not_publish_or_recover(self):
-        home = self.publish()
-        before, generations = home.read_bytes(), self.versions()
+    def test_canonical_pending_and_edited_generated_page_are_preserved(self):
+        out = self.publish()
         (self.runtime / "pending.json").write_bytes(b"pending transaction")
-        canonical = self.files()
+        before = self.files(self.output)
         with self.assertRaisesRegex(ValueError, "Незавершённая транзакция"):
-            self.publish(prune=True)
-        self.assertEqual(home.read_bytes(), before)
-        self.assertEqual(self.versions(), generations)
-        self.assertEqual(self.files(), canonical)
+            self.publish()
+        self.assertEqual((self.runtime / "pending.json").read_bytes(), b"pending transaction")
+        self.assertEqual(self.files(self.output), before)
+        (self.runtime / "pending.json").unlink()
+        out.write_text("Manual change")
+        self.revise("New knowledge")
+        with self.assertRaisesRegex(ValueError, "изменённый файл"):
+            self.publish()
+        self.assertEqual(out.read_text(), "Manual change")
 
-    def test_index_failure_preserves_old_set_and_retry_reuses_complete_set(self):
-        home = self.publish()
-        old_index = home.read_bytes()
-        old, = self.versions()
-        long_title = "A long statement about a prior selection that is superseded by SQLite."
-        self.revise(long_title)
-        canonical = self.files()
-        with patch.object(presentation, "_replace", side_effect=OSError("simulated publication failure")):
-            with self.assertRaisesRegex(OSError, "simulated publication failure"):
-                self.publish(prune=True)
-        published, = self.versions() - {old}
-        self.assertEqual(home.read_bytes(), old_index)
-        self.assertEqual(self.files(), canonical)
+    def test_failure_before_commit_rolls_back_without_touching_user_files(self):
         self.publish()
-        self.assertEqual(self.versions(), {old, published})
-        self.assertIn(published.name, home.read_text(encoding="utf-8"))
-        self.assertEqual(self.files(), canonical)
-        text = "\n".join(note.read_text(encoding="utf-8") for note in (published / "Знания").glob("*.md"))
-        self.assertIn("### Версия 1", text)
-        self.assertIn(long_title, text)
-        shortened, = (file for file in (published / "Знания").glob("*.md") if "SQLite" in file.stem)
-        self.assertIn("…", shortened.stem)
-        self.assertNotIn("?", shortened.stem)
-
-    def test_prune_keeps_user_files_and_modified_generation(self):
-        home = self.publish()
-        modified, = self.versions()
-        user_note = modified / "Знания" / "User note.md"
-        user_note.write_text("Keep me", encoding="utf-8")
+        before = self.files(self.output)
         self.revise("Revision two")
+        canonical = self.files(self.vault)
+        actual = publication._replace
+        output = self.output
+        writes = []
+
+        def fail_second(path, data, expected):
+            if path.is_relative_to(output):
+                writes.append(path)
+                if len(writes) == 2:
+                    raise OSError("interrupted")
+            actual(path, data, expected)
+
+        with patch.object(publication, "_replace", side_effect=fail_second), self.assertRaisesRegex(OSError, "interrupted"):
+            self.publish()
+        journal = self.journal()
+        self.assertTrue(journal.pending.is_file())
+        self.assertNotEqual(self.files(self.output), before)
+        journal.recover()
+        journal.recover()
+        self.assertEqual(self.files(self.output), before)
+        self.assertEqual(self.files(self.vault), canonical)
         self.publish()
-        clean, = self.versions() - {modified}
-        self.revise("Revision three")
+        self.assertFalse(journal.pending.exists())
+        self.assertNotEqual(self.files(self.output), before)
+
+    def test_recovery_stops_when_a_touched_page_was_edited(self):
         self.publish()
-        active, = self.versions() - {modified, clean}
-        untouched = self.output / presentation._VIEW / "User directory"
-        untouched.mkdir()
-        (untouched / "unowned.md").write_text("Keep me too", encoding="utf-8")
-        canonical = self.files()
-        self.publish(prune=True)
-        self.assertFalse(clean.exists())
-        self.assertEqual(self.versions(), {modified, untouched, active})
-        self.assertEqual(user_note.read_text(encoding="utf-8"), "Keep me")
-        self.assertTrue((untouched / "unowned.md").is_file())
-        self.assertIn(active.name, home.read_text(encoding="utf-8"))
-        self.assertEqual(self.files(), canonical)
+        self.revise("Revision two")
+        actual = publication._replace
+        writes = []
+
+        def interrupt_after_first(path, data, expected):
+            actual(path, data, expected)
+            if path.is_relative_to(self.output):
+                writes.append(path)
+                raise OSError("after first page")
+
+        with patch.object(publication, "_replace", side_effect=interrupt_after_first):
+            with self.assertRaisesRegex(OSError, "after first page"):
+                self.publish()
+        touched, = writes
+        touched.write_text("User edit after interruption")
+        before = self.files(self.output)
+        journal = self.journal()
+        with self.assertRaisesRegex(ValueError, "изменён после прерывания"):
+            journal.recover()
+        self.assertTrue(journal.pending.is_file())
+        self.assertEqual(self.files(self.output), before)
+
+    def test_failure_after_commit_keeps_new_pages(self):
+        self.publish()
+        self.revise("Revision two")
+        with patch.object(publication.Publication, "_retire", side_effect=OSError("post-commit")):
+            with self.assertRaisesRegex(OSError, "post-commit"):
+                self.publish()
+        journal = self.journal()
+        self.assertTrue(journal.pending.is_file())
+        new = self.files(self.output)
+        journal.recover()
+        self.assertEqual(self.files(self.output), new)
+        self.assertFalse(journal.pending.exists())
+
+    def test_full_rebuild_restores_a_lost_set_in_the_same_vault(self):
+        home = self.publish()
+        journal = self.journal()
+        inventory = journal.current()
+        with self.assertRaisesRegex(ValueError, "изменённый файл"):
+            presentation.publish(self.runtime, self.vault, self.output, rebuild=True)
+        self.assertEqual(journal.current(), inventory)
+        for name in inventory["files"]:
+            (self.output / name).unlink()
+        self.assertEqual(presentation.publish(self.runtime, self.vault, self.output, rebuild=True), home)
+        self.assertTrue(home.is_file())
+        self.assertEqual(journal.current()["files"].keys(), inventory["files"].keys())
+        self.assertEqual((self.output / "My note.md").read_text(), "User note")
+        self.assertTrue((self.output / ".obsidian" / "app.json").is_file())
+
+    def test_organized_names_stick_and_pending_items_do_not_join_catalog(self):
+        view = storage.View()
+        first = dict(self.operation("K-A", "Old value"), title="Stable subject",
+                     category="Systems", placement="assigned")
+        second = dict(self.operation("K-B", "Other value"), title="Stable subject",
+                      category="Systems", placement="assigned")
+        uncertain = dict(self.operation("K-C", "Unknown scope"), title="Unclear work",
+                         category="Systems", placement="needs_review")
+        storage._merge(view, CheckedBatch((first, second, uncertain), (), (), ""),
+                       "2026-12-15T12:00:00+03:00")
+        self.assertEqual(view.topics["K-A"]["filename"], "Stable subject")
+        self.assertEqual(view.topics["K-B"]["filename"], "Stable subject (2)")
+        storage._merge(view, CheckedBatch((self.operation("K-A", "New value", action="revise"),), (), (), ""),
+                       "2026-12-16T12:00:00+03:00")
+        self.assertEqual(view.topics["K-A"]["filename"], "Stable subject")
+        text = storage._note(self.runtime, view, "K-A")
+        loaded = storage.View()
+        storage._read_note(self.runtime, loaded, "K-A", text)
+        self.assertEqual(loaded.topics["K-A"], view.topics["K-A"])
+        pages = presentation._Pages(self.runtime, self.vault, view).render()
+        self.assertIn("Unclear work", pages["Требует внимания.md"].decode())
+        self.assertNotIn("Unclear work", pages["Проекты/Bench project.md"].decode())
+        self.assertIn("New value", pages["Проекты/Bench project/Systems/Stable subject.md"].decode())
 
 
 if __name__ == "__main__":

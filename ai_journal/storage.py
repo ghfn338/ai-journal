@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import json
 from hashlib import sha256
+from . import catalog
 from .source import check_path
 import shutil
 from uuid import uuid4
@@ -32,6 +33,7 @@ class View:
     close_intents: dict[str, Resolution] = field(default_factory=dict)
     journal: dict[str, Entry] = field(default_factory=dict)
     decisions: dict[str, tuple[str, Resolution]] = field(default_factory=dict)
+    topics: dict[str, catalog.Topic] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,10 +63,31 @@ def _day(start: str) -> str:
     return stamp.date().isoformat()
 
 
+def _legacy_filenames(view: View) -> dict[str, str]:
+    used: dict[str, set[str]] = {}
+    names = {}
+    for key, history in sorted(view.notes.items()):
+        if key not in view.topics:
+            project = history[-1]["project"]
+            names[key] = catalog.reserve_name(catalog.legacy_title(history[0]["content"]),
+                                              used.setdefault(project, set()))
+    return names
+
+
 def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
     events = []
     targets = set()
     changes = {}
+    occupied: dict[tuple[str, str, str], set[str]] = {}
+    legacy = _legacy_filenames(view)
+    for key, filename in legacy.items():
+        project = view.notes[key][-1]["project"]
+        occupied.setdefault((project, catalog.normalized(catalog.UNCATEGORIZED), "assigned"), set()).add(
+            catalog.normalized(filename))
+    for key, topic in view.topics.items():
+        project = view.notes[key][-1]["project"]
+        scope = (project, catalog.normalized(topic["category"]), topic["placement"])
+        occupied.setdefault(scope, set()).add(catalog.normalized(topic["filename"]))
     for op in batch.operations:
         key = _identifier(op["knowledge_id"])
         history = view.notes.get(key, ())
@@ -76,9 +99,16 @@ def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
         if (key in changes or action != ("revise" if history else "create")
                 or op["expected_version"] != (len(history) or None)):
             raise ValueError("Inconsistent version")
+        if action == "create" and "title" in op:
+            title, category, placement = (op[field] for field in ("title", "category", "placement"))
+            scope = (op["project"], catalog.normalized(category), placement)
+            filename = catalog.reserve_name(title, occupied.setdefault(scope, set()))
+            view.topics[key] = dict(title=title, category=category, placement=placement, filename=filename)
+            op = {field: value for field, value in op.items() if field not in view.topics[key]}
         changes[key] = op
         targets.add(key)
-        events.append(f"{action} {key} v{len(history)+1} — {op['content']}")
+        event = "Review" if view.topics.get(key, {}).get("placement") == "needs_review" else action
+        events.append(f"{event} {key} v{len(history)+1} — {op['content']}")
 
     for conflict in batch.conflicts:
         cid = _identifier(conflict.conflict_id)
@@ -121,6 +151,7 @@ def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
 
 
 FORMAT = "<!-- ai-journal: escaped-v1 -->"
+TOPIC_PREFIX = "<!-- ai-journal: topic-v1 "
 
 
 def _inline(value: str) -> str:
@@ -161,6 +192,8 @@ def _note(root: Path, view: View, key: str, escaped: bool = True) -> str:
                 "## Version history"]
     if escaped:
         sections.insert(1, FORMAT)
+    if key in view.topics:
+        sections.insert(2, TOPIC_PREFIX + json.dumps(view.topics[key], ensure_ascii=False, sort_keys=True) + " -->")
     for version, op in enumerate(history[:-1], 1):
         sections.extend([f"### v{version}", _body(root, op, encode)])
     for cid, conflict in view.conflicts.items():
@@ -299,6 +332,14 @@ def _read_note(root: Path, view: View, key: str, text: str) -> None:
     escaped = parts[0] == FORMAT
     if escaped:
         parts.pop(0)
+    if escaped and parts[0].startswith(TOPIC_PREFIX):
+        comment = parts.pop(0)
+        if not comment.endswith(" -->"):
+            raise ValueError("Invalid knowledge metadata marker")
+        topic = json.loads(comment[len(TOPIC_PREFIX):-4])
+        if not catalog.topic_fields(topic):
+            raise ValueError("Invalid knowledge metadata")
+        view.topics[key] = topic
     decode = _decode if escaped else str
     count = int(parts.pop(0).removeprefix("## Current v"))
     current = _read_body(parts, key, "create" if count == 1 else "revise", count - 1, decode)

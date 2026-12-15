@@ -3,9 +3,9 @@
 from copy import deepcopy
 from dataclasses import dataclass
 import re
-from typing import Literal, Sequence, TypedDict
+from typing import Literal, NotRequired, Sequence, TypedDict
 
-from . import agent, source
+from . import agent, catalog, source
 from .agent import ProposalBatch
 from .source import SourceSnapshot
 
@@ -28,6 +28,9 @@ class CheckedOperation(TypedDict):
     review_status: str
     content: str
     source_refs: list[Reference]
+    title: NotRequired[str]
+    category: NotRequired[str]
+    placement: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,7 @@ def _metadata_changed(previous: dict, revision: dict) -> bool:
 def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowledge: list[dict],
                    *, conflicts: Sequence[Conflict] = (), resolutions: Sequence[Resolution] = ()) -> CheckedBatch:
     """Return independent checked data or raise ValueError. No persistence or semantic inference."""
-    _require(agent._matches(batch, agent.OUTPUT_SCHEMA), "Invalid T-03 batch")
+    _require(agent.matches_batch(batch), "Invalid T-03 batch")
     source._canonical(batch)  # Also reject invalid UTF-8, as in parse_response.
     _require(type(snapshots) is list and type(knowledge) is list, "Invalid input lists")
     try:
@@ -165,6 +168,11 @@ def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowle
     existing = {}
     for key, item in current.items():
         existing.setdefault((item.get("project"), item["content"]), set()).add(key)
+    categories: dict[tuple[str, str], str] = {}
+    for record in current.values():
+        if record.get("category") and record.get("placement") != "needs_review":
+            name = record["category"]
+            categories.setdefault((record.get("project", ""), catalog.normalized(name)), name)
     proposed, touched, matched = set(), set(), set()
     operations, opened = [], []
     for raw in deepcopy(batch["operations"]):
@@ -179,8 +187,21 @@ def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowle
         if action == "create":
             key = "K-" + source._digest(source._canonical(identity))
             _require(key not in current, "Knowledge ID collision")
+            if "title" in raw:
+                raw["title"] = " ".join(raw["title"].split())
+                raw["category"] = " ".join(raw["category"].split())
+                _require(len(raw["title"]) <= 120 and len(raw["category"]) <= 80, "Organization label too long")
+                raw["category"] = catalog.safe_name(raw["category"], catalog.UNCATEGORIZED)
+                category_key = (project, catalog.normalized(raw["category"]))
+                if raw["placement"] == "assigned":
+                    raw["category"] = categories.setdefault(category_key, raw["category"])
+                else:
+                    raw["category"] = categories.get(category_key, raw["category"])
+                    raw["review_status"] = "needs_review"
         else:
             _target(current, key, raw["expected_version"], project)
+            _require(current[key].get("placement") != "needs_review" or action == "unchanged",
+                     "The item's scope needs user review")
         _require(key not in touched, "Repeated target")
         touched.add(key)
         if action in ("create", "revise"):

@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from ai_journal.__main__ import main
 from ai_journal.agent import AgentError
 from ai_journal.demo import _INITIAL, _REVISION, _scenario
 from ai_journal.demo_transport import (
-    MODEL, DemoCodex, ModelResult, _command, _demo_home, _login_command, _read_events,
+    MODEL, DemoCodex, ModelResult, _command, _demo_home, _login_command, _read_events, _run,
     _text_only_catalog, _worker_env,
 )
 
@@ -108,7 +109,9 @@ class Guard(unittest.TestCase):
                 _read_events(stream, 1)
 
     def test_native_https_fallback_requires_a_separate_valid_answer(self):
-        notice = "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
+        prefix = "Falling back from WebSockets to HTTPS transport. "
+        notice = prefix + "unexpected status 403 Forbidden"
+        timeout = prefix + "request timed out"
 
         def fallback(message):
             return {"type": "item.completed", "item": {"type": "error", "message": message}}
@@ -120,20 +123,81 @@ class Guard(unittest.TestCase):
         completed = {"type": "turn.completed"}
         with_html = (notice + ": <html>\n<head>blocked</head>, url: "
                      "wss://chatgpt.com/backend-api/codex/responses, cf-ray: test-DME")
-        for message in (notice, with_html):
+        for message in (notice, timeout, with_html):
             with self.subTest(message=message):
                 result = _read_events(_events(thread, turn, fallback(message), answer, completed), 1)
                 self.assertEqual(result.batch["summary"], "HTTPS result")
         for message in (notice.replace("403 Forbidden", "401 Unauthorized"),
-                        notice + ": unrelated failure",
+                        notice + ": unrelated failure", timeout + ": unrelated failure",
                         with_html.replace("chatgpt.com", "example.invalid")):
             with self.subTest(message=message), self.assertRaises(AgentError):
                 _read_events(_events(thread, turn, fallback(message), answer, completed), 1)
-        with self.assertRaises(AgentError):
-            _read_events(_events(thread, turn, fallback(notice), completed), 1)
+        warning = fallback(timeout)
         tool = {"type": "item.started", "item": {"type": "command_execution"}}
-        with self.assertRaises(AgentError):
-            _read_events(_events(thread, turn, fallback(notice), tool, answer, completed), 1)
+        invalid = {"type": "item.completed", "item": {
+            "type": "agent_message", "text": '{"operations":[]}',
+        }}
+        for events in ((warning, completed), (warning, answer), (warning, invalid, completed),
+                       (warning, tool, answer, completed)):
+            with self.subTest(events=events), self.assertRaises(AgentError):
+                _read_events(_events(thread, turn, *events), 1)
+        with TemporaryDirectory() as temp:
+            job = Path(temp)
+            stdout = _events(thread, turn, warning, answer, completed)
+            with patch("ai_journal.demo_transport._invoke",
+                       return_value=subprocess.CompletedProcess([], 1, stdout, b"")):
+                with self.assertRaisesRegex(AgentError, "ChatGPT Codex demo failed"):
+                    _run(job / "codex.exe", job, job / "auth", job / "catalog.json", b"{}")
+
+    def test_reconnect_timeout_requires_valid_attempt_numbers_and_a_completed_answer(self):
+        thread, turn = {"type": "thread.started"}, {"type": "turn.started"}
+        answer = {"type": "item.completed", "item": {
+            "type": "agent_message", "text": '{"operations":[],"summary":"HTTPS result"}',
+        }}
+        done = {"type": "turn.completed"}
+
+        def timeout(attempt):
+            return {"type": "error", "message": f"Reconnecting... {attempt} (request timed out)"}
+
+        for attempt in ("1/5", "4/5", "5/5", "9/10"):
+            with self.subTest(attempt=attempt):
+                result = _read_events(_events(thread, turn, timeout(attempt), answer, done), 1)
+                self.assertEqual(result.batch["summary"], "HTTPS result")
+        for attempt in ("0/5", "1/0", "6/5", "-1/5", "01/5", "4/05", "4 /5"):
+            with self.subTest(attempt=attempt), self.assertRaisesRegex(AgentError, "top-level error"):
+                _read_events(_events(thread, turn, timeout(attempt), answer, done), 1)
+
+        warning = timeout("4/5")
+        tool = {"type": "item.completed", "item": {"type": "mcp_tool_call"}}
+        invalid = {"type": "item.completed", "item": {
+            "type": "agent_message", "text": '{"operations":[]}',
+        }}
+        for events in ((warning, answer), (warning, done), (warning, invalid, done),
+                       (warning, tool, answer, done), (answer, done, warning)):
+            with self.subTest(events=events), self.assertRaises(AgentError):
+                _read_events(_events(thread, turn, *events), 1)
+
+    def test_unknown_top_level_error_rejects_a_valid_turn_and_masks_details(self):
+        stream = _events(
+            {"type": "thread.started"}, {"type": "turn.started"},
+            {"type": "error", "message": "Reconnecting... 2/5 (request timed out) "
+             "Bearer fixture-secret; client_secret=fixture-credential; https://example.invalid/hidden"},
+            {"type": "item.completed", "item": {
+                "type": "agent_message", "text": '{"operations":[],"summary":""}',
+            }},
+            {"type": "turn.completed"},
+        )
+        with patch.dict("os.environ", {"AI_JOURNAL_DEMO_ERROR_DETAIL": "0"}):
+            with self.assertRaisesRegex(AgentError, "^Codex rejected top-level error$"):
+                _read_events(stream, 1)
+        with patch.dict("os.environ", {"AI_JOURNAL_DEMO_ERROR_DETAIL": "1"}):
+            with self.assertRaises(AgentError) as error:
+                _read_events(stream, 1)
+        detail = str(error.exception)
+        self.assertIn("Codex rejected top-level error: Reconnecting", detail)
+        self.assertIn("[redacted URL]", detail)
+        for private in ("fixture-secret", "fixture-credential", "example.invalid"):
+            self.assertNotIn(private, detail)
 
     def test_rejected_item_diagnostic_contains_only_recognized_event_types(self):
         thread, turn = {"type": "thread.started"}, {"type": "turn.started"}
