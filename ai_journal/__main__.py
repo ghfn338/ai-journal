@@ -25,7 +25,13 @@ def _current(view: storage.View, project: str) -> list[dict]:
 
 def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
          resolutions: tuple[Resolution, ...] = ()) -> int:
-    parser = argparse.ArgumentParser(allow_abbrev=False)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "demo":
+        demo_parser = argparse.ArgumentParser(prog="python -m ai_journal demo", allow_abbrev=False)
+        demo_parser.parse_args(argv[1:])
+        from .demo import run_demo
+        return run_demo(main)
+    parser = argparse.ArgumentParser(allow_abbrev=False, epilog="Run demo for the synthetic Codex scenario.")
     parser.add_argument("command", choices=["update"])
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--vault", required=True, type=Path)

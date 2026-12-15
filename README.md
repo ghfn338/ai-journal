@@ -30,6 +30,45 @@ snapshots, but the product command exits with code 1 and reports T-03 blocked
 because isolated Codex transport is unavailable. It cannot commit changed
 inputs or substitute a fake. Unchanged snapshots return `No changes` (code 0).
 
+## Real Codex demo
+
+Run on Windows with MXC and the verified Codex CLI 0.177.4 on PATH:
+
+~~~sh
+python -m ai_journal demo
+~~~
+
+On first use, sign in to ChatGPT in the separate local demo profile:
+
+~~~powershell
+$previousCodexHome = $env:CODEX_HOME
+try {
+    $env:CODEX_HOME = Join-Path $env:LOCALAPPDATA 'AIJournal-CodexDemo'
+    New-Item -ItemType Directory -Path $env:CODEX_HOME -Force | Out-Null
+    codex.exe -c 'cli_auth_credentials_store="file"' login
+} finally {
+    $env:CODEX_HOME = $previousCodexHome
+}
+~~~
+
+Select ChatGPT sign-in. The demo uses this profile automatically and leaves the
+regular Codex profile untouched. MXC grants the trusted CLI write access to its
+demo profile. The model's tool profile does not include it.
+
+The demo generates a fictional telescope calibration chat and a disposable
+vault. It creates decision ALPHA, revises it to BETA with history, then checks
+that the unchanged run leaves the checkpoint and Markdown byte-for-byte intact
+without making another model call. It prints the structured model proposals,
+usage if provided, and the generated knowledge and daily Markdown before
+removing the temporary files.
+
+The complete CLI process runs under a narrow MXC profile. Application state
+goes to the temporary area and saved authentication is available to Codex
+only through its native store. The demo uses a text-only model catalog,
+disables tool features, and requires structured JSON. Python commits after
+the normal update validation. The working update command retains the existing
+T-03 block when an approved product transport is unavailable.
+
 ## Synthetic demo
 
 ```sh
