@@ -31,7 +31,10 @@ def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
         demo_parser.parse_args(argv[1:])
         from .demo import run_demo
         return run_demo(main)
-    parser = argparse.ArgumentParser(allow_abbrev=False, epilog="Run demo for the synthetic Codex scenario.")
+    if argv and argv[0] == "present":
+        from .presentation import run
+        return run(argv[1:])
+    parser = argparse.ArgumentParser(allow_abbrev=False, epilog="Use demo or present for the synthetic workflows.")
     parser.add_argument("command", choices=["update"])
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--vault", required=True, type=Path)

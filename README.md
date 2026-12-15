@@ -80,3 +80,18 @@ This test injects a deterministic fake into the same entry point. Expect two
 that B supersedes A, both versions retain source links, two events remain
 in the daily journal and a new process adds no duplicates. The test removes
 its synthetic files on completion.
+
+## Obsidian reading vault
+
+Choose a separate output directory and generate the reading vault from committed
+local data. Open that directory in Obsidian and start at AI Journal.md.
+
+~~~powershell
+python -m ai_journal present --runtime C:/demo/runtime --vault C:/demo/managed --output C:/demo/reading
+~~~
+
+Run the same command after an update to refresh the presentation. An unchanged
+database reuses its existing presentation. A pending transaction prevents
+publication. Pass --prune to remove obsolete, unmodified generated sets.
+The current set and user files are retained. Keep the original runtime and
+managed vault available for the source and canonical links.
