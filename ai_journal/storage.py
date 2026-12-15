@@ -5,6 +5,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 import re
+import json
+from hashlib import sha256
+from .source import check_path
 import shutil
 from uuid import uuid4
 
@@ -28,6 +31,7 @@ class View:
     conflicts: dict[str, Conflict] = field(default_factory=dict)
     close_intents: dict[str, Resolution] = field(default_factory=dict)
     journal: dict[str, Entry] = field(default_factory=dict)
+    decisions: dict[str, tuple[str, Resolution]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -116,49 +120,69 @@ def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
     return Entry(start, batch, tuple(events), tuple(sorted(targets)))
 
 
-def _quote(value: str) -> str:
-    return "\n".join("> " + line for line in value.splitlines())
+FORMAT = "<!-- ai-journal: escaped-v1 -->"
 
 
-def _reference(root: Path, ref: Reference) -> str:
+def _inline(value: str) -> str:
+    if "\r" in value or "\n" in value or value.startswith('"'):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _decode(value: str) -> str:
+    return json.loads(value) if value.startswith('"') else value
+
+
+def _quote(value: str, encode) -> str:
+    return "\n".join("> " + encode(line) for line in value.split("\n"))
+
+
+def _reference(root: Path, ref: Reference, encode) -> str:
     snapshot = _identifier(ref["snapshot_id"])
     uri = (root / "snapshots" / f"{snapshot}.json").as_uri()
     return (f"- Source: {ref['source_id']}\n- Snapshot: [{snapshot}](<{uri}>)\n"
-            f"- Locator: {ref['locator']}\n- Author: {ref['author']}\n\n"
-            + _quote(ref["quote"]))
+            f"- Locator: {ref['locator']}\n- Author: {encode(ref['author'])}\n\n"
+            + _quote(ref["quote"], encode))
 
 
-def _body(root: Path, op: CheckedOperation) -> str:
+def _body(root: Path, op: CheckedOperation, encode) -> str:
     return "\n\n".join([
-        f"- Project: {op['project']}\n- Kind: {op['kind']}\n"
+        f"- Project: {encode(op['project'])}\n- Kind: {op['kind']}\n"
         f"- Status: {op['status']}\n- Review: {op['review_status']}",
-        _quote(op["content"]), "Sources",
-        *(_reference(root, ref) for ref in op["source_refs"]),
+        _quote(op["content"], encode), "Sources",
+        *(_reference(root, ref, encode) for ref in op["source_refs"]),
     ])
 
 
-def _note(root: Path, view: View, key: str) -> str:
+def _note(root: Path, view: View, key: str, escaped: bool = True) -> str:
+    encode = _inline if escaped else str
     history = view.notes[key]
-    sections = [f"# {key}", f"## Current v{len(history)}", _body(root, history[-1]),
+    sections = [f"# {key}", f"## Current v{len(history)}", _body(root, history[-1], encode),
                 "## Version history"]
+    if escaped:
+        sections.insert(1, FORMAT)
     for version, op in enumerate(history[:-1], 1):
-        sections.extend([f"### v{version}", _body(root, op)])
+        sections.extend([f"### v{version}", _body(root, op, encode)])
     for cid, conflict in view.conflicts.items():
         op = conflict.proposal
         if op["knowledge_id"] == key:
             intent = view.close_intents.get(cid)
             status = "resolved" if intent else conflict.status
             sections.extend([f"## Conflict {cid} ({status}) — v{op['expected_version']}",
-                             _body(root, op)])
-            if intent:
+                             _body(root, op, encode)])
+            if cid in view.decisions:
+                decided, intent = view.decisions[cid]
+            elif intent:
                 decided = next(_day(entry.started_at) for entry in view.journal.values()
                                if intent in entry.batch.close_intents)
+            if intent:
                 sections.extend([f"### Decision {decided} — {intent.choice}",
-                                 _reference(root, intent.source_ref)])
+                                 _reference(root, intent.source_ref, encode)])
     return "\n\n".join(sections) + "\n"
 
 
 def _guard(path: Path) -> None:
+    check_path(path)
     if path.is_symlink() or path.is_junction():
         raise ValueError("Linked staging component")
 
@@ -240,3 +264,108 @@ def prepare(runtime: Path, baseline: View, batch: CheckedBatch, run: Run) -> Pre
     lines.extend(disputes or ["None"])
     files[Path("daily") / f"{day}.md"] = ("\n\n".join(lines) + "\n").encode("utf-8")
     return Prepared(view, _publish(root, rid, files, verify_only=replay))
+
+
+def _unquote(block: str, decode) -> str:
+    return "\n".join(decode(line.removeprefix("> ")) for line in block.split("\n"))
+
+
+def _read_ref(parts: list[str], decode) -> Reference:
+    source, link, locator, author = parts.pop(0).split("\n")
+    return Reference(source_id=source.removeprefix("- Source: "),
+                     snapshot_id=link.split("[", 1)[1].split("]", 1)[0],
+                     locator=int(locator.removeprefix("- Locator: ")),
+                     author=decode(author.removeprefix("- Author: ")),
+                     quote=_unquote(parts.pop(0), decode))
+
+
+def _read_body(parts: list[str], key: str, action: str, version: int, decode) -> CheckedOperation:
+    project, kind, status, review = [line.split(": ", 1)[1]
+                                     for line in parts.pop(0).split("\n")]
+    content = _unquote(parts.pop(0), decode)
+    if parts.pop(0) != "Sources":
+        raise ValueError("Missing sources")
+    refs = [_read_ref(parts, decode)]
+    while parts and parts[0].startswith("- Source: "):
+        refs.append(_read_ref(parts, decode))
+    return CheckedOperation(action=action, knowledge_id=key, expected_version=version or None,
+                            project=decode(project), kind=kind, status=status,
+                            review_status=review, content=content, source_refs=refs)
+
+
+def _read_note(root: Path, view: View, key: str, text: str) -> None:
+    parts = text.removesuffix("\n").split("\n\n")
+    parts.pop(0)
+    escaped = parts[0] == FORMAT
+    if escaped:
+        parts.pop(0)
+    decode = _decode if escaped else str
+    count = int(parts.pop(0).removeprefix("## Current v"))
+    current = _read_body(parts, key, "create" if count == 1 else "revise", count - 1, decode)
+    parts.pop(0)
+    history = []
+    while parts and parts[0].startswith("### v"):
+        parts.pop(0)
+        history.append(_read_body(parts, key, "revise" if history else "create", len(history), decode))
+    view.notes[key] = (*history, current)
+    while parts:
+        _, _, cid, status, _, version = parts.pop(0).split()
+        version = int(version[1:])
+        op = _read_body(parts, key, "conflict", version, decode)
+        if cid in view.conflicts or not 1 <= version <= count:
+            raise ValueError("Invalid dispute")
+        view.conflicts[cid] = Conflict(cid, op, status.strip("()"))
+        if status == "(resolved)":
+            _, _, day, _, choice = parts.pop(0).split()
+            ref = _read_ref(parts, decode)
+            approved = None
+            if choice == "revise":
+                approved = dict(view.notes[key][version])
+                del approved["project"]
+            view.decisions[cid] = day, Resolution(cid, key, version, choice, ref, approved)
+        elif status != "(open)":
+            raise ValueError("Unknown status")
+    if _note(root, view, key, escaped) != text:
+        raise ValueError("Unexpected knowledge format")
+
+
+def _read_daily(view: View, day: str, text: str) -> None:
+    start = day + "T00:00:00+00:00"
+    parts = text.removesuffix("\n").split("\n\n")
+    if _day(start) != day or parts.pop(0) != "# " + day:
+        raise ValueError("Invalid daily date")
+    while parts[0].startswith("## Run "):
+        rid = _identifier(parts.pop(0)[7:])
+        events = []
+        while parts[0].startswith("- "):
+            events.append(parts.pop(0)[2:])
+        if rid in view.journal or not events:
+            raise ValueError("Invalid run")
+        # Only dated events are needed for subsequent daily rendering.
+        view.journal[rid] = Entry(start, CheckedBatch((), (), (), ""), tuple(events), ())
+    if parts.pop(0) != "## Current open disputes" or not (
+            parts == ["None"] or parts and all(p.startswith("- ") for p in parts)):
+        raise ValueError("Unexpected daily format")
+
+
+def read_view(runtime: Path, vault: Path) -> tuple[View, dict[Path, str]]:
+    view = View()
+    hashes = {}
+    for folder in ("knowledge", "daily"):
+        directory = vault / folder
+        check_path(directory)
+        if not directory.exists():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.suffix != ".md":
+                continue
+            check_path(path)
+            if not path.is_file():
+                raise ValueError("Expected regular Markdown")
+            data = path.read_bytes()
+            hashes[path.relative_to(vault)] = sha256(data).hexdigest()
+            if folder == "knowledge":
+                _read_note(runtime, view, _identifier(path.stem), data.decode())
+            else:
+                _read_daily(view, path.stem, data.decode())
+    return view, hashes

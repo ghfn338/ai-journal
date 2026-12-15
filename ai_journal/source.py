@@ -19,6 +19,8 @@ import hashlib
 import json
 import ntpath
 import os
+import stat
+from dataclasses import dataclass
 import tempfile
 from pathlib import Path, PureWindowsPath
 from typing import NotRequired, TypedDict
@@ -65,7 +67,22 @@ def _unique(pairs: list[tuple]) -> dict:
     return result
 
 
+def check_path(path: Path) -> None:
+    if ".." in path.parts:
+        raise ValueError("Parent traversal")
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
+            raise ValueError("Linked path")
+
+
 def _read(path: Path) -> dict[str, object]:
+    check_path(path.absolute())
     if not path.is_file():
         raise ValueError("Expected a regular file")
     try:
@@ -92,6 +109,7 @@ def _root(value: object) -> Path:
     path = Path(_text(value))
     if not path.is_absolute():
         raise ValueError("Expected absolute root")
+    check_path(path)
     return path.resolve()
 
 
@@ -101,7 +119,9 @@ def _listed(root: Path, name: str) -> Path:
         not p or ":" in p or p.endswith((" ", ".")) or ntpath.isreserved(p) for p in parts
     ):
         raise ValueError("Invalid relative path")
-    path = root.joinpath(*parts).resolve(strict=True)
+    path = root.joinpath(*parts)
+    check_path(path)
+    path = path.resolve(strict=True)
     if not path.is_relative_to(root):
         raise ValueError("Source outside input root")
     return path
@@ -143,6 +163,7 @@ def _publish(target: Path, data: bytes) -> None:
             try:
                 os.link(temp, target)
             except FileExistsError:
+                check_path(target)
                 if target.is_symlink() or not target.is_file() or target.read_bytes() != data:
                     raise FileExistsError("Snapshot conflict") from None
         finally:
@@ -150,18 +171,35 @@ def _publish(target: Path, data: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-def load_sources(config: Path) -> list[SourceSnapshot]:
-    """Return the full batch or raise ValueError (input) / OSError (filesystem)."""
+@dataclass(frozen=True)
+class Settings:
+    root: Path
+    runtime: Path
+    chats: dict[str, dict]
+
+    @property
+    def required(self) -> set[str]:
+        return {_digest(key.encode("utf-8")) for key in self.chats}
+
+
+def load_settings(config: Path) -> Settings:
     settings = _read(config)
     _fields(settings, {"input_root", "runtime", "chats"})
     root = _root(settings["input_root"])
-    directory = _root(settings["runtime"]) / "snapshots"
+    runtime = _root(settings["runtime"])
     chats = settings["chats"]
     if not isinstance(chats, dict) or not chats:
         raise ValueError("Expected a nonempty allowlist")
+    return Settings(root, runtime, chats)
+
+
+def load_sources(config: Path | Settings) -> list[SourceSnapshot]:
+    settings = config if isinstance(config, Settings) else load_settings(config)
+    directory = settings.runtime / "snapshots"
+    check_path(directory)
     batch = []
-    for key, entry in chats.items():
-        normalized = _normalize(root, key, entry)
+    for key, entry in settings.chats.items():
+        normalized = _normalize(settings.root, key, entry)
         data = _canonical(normalized)
         digest = _digest(data)
         batch.append((SourceSnapshot(**normalized, snapshot_id=digest, fingerprint=digest), data))
