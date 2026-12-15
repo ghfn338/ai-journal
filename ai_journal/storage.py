@@ -146,10 +146,14 @@ def _note(root: Path, view: View, key: str) -> str:
     for cid, conflict in view.conflicts.items():
         op = conflict.proposal
         if op["knowledge_id"] == key:
-            sections.extend([f"## Conflict {cid} ({conflict.status}) — v{op['expected_version']}",
+            intent = view.close_intents.get(cid)
+            status = "resolved" if intent else conflict.status
+            sections.extend([f"## Conflict {cid} ({status}) — v{op['expected_version']}",
                              _body(root, op)])
-            if intent := view.close_intents.get(cid):
-                sections.extend([f"### Proposed closure — {intent.choice}",
+            if intent:
+                decided = next(_day(entry.started_at) for entry in view.journal.values()
+                               if intent in entry.batch.close_intents)
+                sections.extend([f"### Decision {decided} — {intent.choice}",
                                  _reference(root, intent.source_ref)])
     return "\n\n".join(sections) + "\n"
 
@@ -227,7 +231,7 @@ def prepare(runtime: Path, baseline: View, batch: CheckedBatch, run: Run) -> Pre
     lines.append("## Current open disputes")
     disputes = []
     for cid, conflict in view.conflicts.items():
-        if conflict.status == "open":
+        if conflict.status == "open" and cid not in view.close_intents:
             op = conflict.proposal
             key = _identifier(op["knowledge_id"])
             summary = " ".join(op["content"].splitlines())
