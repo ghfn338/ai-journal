@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import uuid
 import unittest
@@ -74,6 +75,27 @@ class SourceTests(unittest.TestCase):
         except (OSError, NotImplementedError) as exc:
             self.skipTest(str(exc))
         self.reject_before_read("link")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows junction fixture")
+    def test_native_handle_path_and_rejection_of_real_junction(self):
+        from ai_journal import source
+
+        outside = self.root.parent / "synthetic-control"
+        outside.mkdir()
+        control = outside / "control.json"
+        control.write_bytes(self.file.read_bytes())
+        junction = self.root / "junction"
+        create = subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(outside)],
+            capture_output=True, timeout=10,
+        )
+        if create.returncode:
+            self.skipTest("Windows could not create the synthetic junction")
+        self.addCleanup(junction.rmdir)
+        self.assertTrue(junction.is_junction())
+        with (junction / control.name).open("rb") as handle:
+            self.assertEqual(source._opened_path(handle.fileno()).parts, control.resolve().parts)
+        self.reject_before_read("junction/" + control.name)
 
     def test_config(self):
         for value in ({}, [], {"demo": {}}, {"demo": dict(self.entry, project=1)}):

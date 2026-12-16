@@ -19,7 +19,9 @@ import hashlib
 import json
 import ntpath
 import os
+import re
 import stat
+import sys
 from dataclasses import dataclass
 import tempfile
 from pathlib import Path, PureWindowsPath
@@ -84,12 +86,57 @@ def check_path(path: Path) -> None:
 _MAX_INPUT_BYTES = 4 * 1024 * 1024
 
 
-def _read(path: Path) -> dict[str, object]:
-    check_path(path.absolute())
-    if not path.is_file():
-        raise ValueError("Expected a regular file")
+def _opened_path(fd: int) -> Path:
+    """Resolve the actual file handle, with no pathname-based fallback."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        resolve = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        resolve.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+        resolve.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = resolve(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
+        if not 0 < size < len(buffer):
+            raise ValueError("Cannot determine opened file path")
+        # FILE_NAME_NORMALIZED | VOLUME_NAME_DOS. Only accept local drive paths.
+        native = buffer.value
+        if not re.match(r"^\\\\\?\\[A-Za-z]:\\", native):
+            raise ValueError("Expected a local drive for the opened file")
+        return Path(native[4:])
+    if sys.platform.startswith("linux"):
+        return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    raise ValueError("Opened file verification is unavailable on this platform")
+
+
+def _regular(info: os.stat_result) -> bool:
+    return (stat.S_ISREG(info.st_mode) and info.st_ino != 0 and info.st_nlink == 1
+            and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _read(path: Path, *, root: Path | None = None) -> dict[str, object]:
+    path = path.absolute()
+    check_path(path)
+    selected = path.lstat()
+    if not _regular(selected):
+        raise ValueError("Expected an identifiable regular file with one link")
+    expected = path.resolve(strict=True)
+    if not os.path.samestat(selected, expected.lstat()):
+        raise ValueError("Selected file path changed")
+    if root is None:
+        root = expected.parent
+    if expected.parts[:len(root.parts)] != root.parts or expected == root:
+        raise ValueError("Selected file outside approved root")
     try:
         with path.open("rb") as stream:
+            fd = stream.fileno()
+            opened = os.fstat(fd)
+            actual = _opened_path(fd)
+            # Exact canonical components also handle case-sensitive Windows directories.
+            if (actual.parts != expected.parts or not _regular(opened)
+                    or not os.path.samestat(selected, opened)):
+                raise ValueError("Opened file differs from selected file")
             raw = stream.read(_MAX_INPUT_BYTES + 1)
         if len(raw) > _MAX_INPUT_BYTES:
             raise ValueError("JSON input exceeds the size limit")
@@ -117,7 +164,20 @@ def _root(value: object) -> Path:
     if not path.is_absolute():
         raise ValueError("Expected absolute root")
     check_path(path)
-    return path.resolve()
+    # The runtime may not exist yet. Verify the nearest existing directory
+    # before carrying any missing path components forward.
+    for anchor in (path, *path.parents):
+        try:
+            selected = anchor.lstat()
+        except FileNotFoundError:
+            continue
+        resolved = anchor.resolve(strict=True)
+        if (not stat.S_ISDIR(selected.st_mode)
+                or getattr(selected, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or selected.st_ino == 0 or not os.path.samestat(selected, resolved.lstat())):
+            raise ValueError("Configured root path changed or is not a directory")
+        return resolved / path.relative_to(anchor)
+    raise ValueError("Cannot determine configured root")
 
 
 def _listed(root: Path, name: str) -> Path:
@@ -128,10 +188,10 @@ def _listed(root: Path, name: str) -> Path:
         raise ValueError("Invalid relative path")
     path = root.joinpath(*parts)
     check_path(path)
-    path = path.resolve(strict=True)
-    if not path.is_relative_to(root):
-        raise ValueError("Source outside input root")
-    return path
+    resolved = path.resolve(strict=True)
+    if resolved != path or resolved.parts[:len(root.parts)] != root.parts:
+        raise ValueError("Source outside input root or linked")
+    return resolved
 
 
 def _message(raw: dict, source_id: str, index: int) -> SourceMessage:
@@ -149,7 +209,7 @@ def _normalize(root: Path, key: str, entry: dict) -> dict:
     chat = SourceChat(source_id=_digest(_text(key).encode("utf-8")), allowed=True,
                       platform=_text(entry["platform"]), project=_text(entry["project"]),
                       origin_ref=_text(entry["origin_ref"]))
-    raw = _read(_listed(root, entry["path"]))
+    raw = _read(_listed(root, entry["path"]), root=root)
     _fields(raw, {"complete", "messages"})
     if raw["complete"] is not True or not isinstance(raw["messages"], list):
         raise ValueError("Expected a complete message array")

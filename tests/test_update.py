@@ -284,6 +284,69 @@ class Update(unittest.TestCase):
         self.assertEqual(view.conflicts[conflict.conflict_id].status, "resolved")
         self.assertEqual(view.notes[decision.knowledge_id][-1]["content"], 'C\r\n"quoted"\n')
 
+    def test_changed_source_descriptor_is_rejected_before_read_and_commit(self):
+        self.update()
+        before = self.baseline()
+        snapshots = {p.name: p.read_bytes() for p in (self.runtime / "snapshots").glob("*.json")}
+        source_path = self.home / "P.json"
+        self.chat("A", "synthetic change")
+        original_open = Path.open
+
+        with tempfile.TemporaryDirectory() as other:
+            external = Path(other) / "control.json"
+            external.write_bytes(source_path.read_bytes())
+            with external.open("rb") as control:
+                class ObservedHandle:
+                    reads = 0
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *exc):
+                        pass
+
+                    def fileno(self):
+                        return control.fileno()
+
+                    def read(self, size):
+                        self.reads += 1
+                        return control.read(size)
+
+                opened = ObservedHandle()
+
+                def substitute(path, *args, **kwargs):
+                    return opened if path == source_path else original_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", substitute), redirect_stderr(StringIO()) as errors:
+                    self.assertEqual(main(self.args, adapter=self.fake), 1)
+                self.assertIn("source", errors.getvalue())
+                self.assertEqual(opened.reads, 0)
+
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(self.baseline(), before)
+        self.assertEqual({p.name: p.read_bytes() for p in (self.runtime / "snapshots").glob("*.json")}, snapshots)
+
+    def test_replaced_regular_file_within_root_is_rejected(self):
+        self.update()
+        before = self.baseline()
+        snapshots = set((self.runtime / "snapshots").glob("*.json"))
+        self.chat("A", "synthetic change")
+        approved = self.home / "P.json"
+        replacement = self.home / "replacement.json"
+        replacement.write_bytes(approved.read_bytes())
+        original_open = Path.open
+
+        def replace_at_open(path, *args, **kwargs):
+            if path == approved:
+                replacement.replace(approved)
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", replace_at_open):
+            self.assertEqual(main(self.args, adapter=self.fake), 1)
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(self.baseline(), before)
+        self.assertEqual(set((self.runtime / "snapshots").glob("*.json")), snapshots)
+
     def test_symlink_rejected_before_read(self):
         original = Path.lstat
 
