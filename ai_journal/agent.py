@@ -11,6 +11,7 @@ from . import catalog
 from .source import SourceSnapshot
 
 
+_MAX_MODEL_RESPONSE_BYTES = 512 * 1024
 _SKILL_PATH = Path(__file__).resolve().parents[1] / ".agents/skills/ai-journal/SKILL.md"
 
 
@@ -231,7 +232,11 @@ class CodexAdapter:
                     raise AgentError("Codex exited unsuccessfully")
                 if answer.is_symlink() or not answer.is_file():
                     raise AgentError("Missing final answer")
-                return parse_response(answer.read_bytes())
+                with answer.open("rb") as stream:
+                    raw = stream.read(_MAX_MODEL_RESPONSE_BYTES + 1)
+                if len(raw) > _MAX_MODEL_RESPONSE_BYTES:
+                    raise AgentError("Codex answer exceeds the size limit")
+                return parse_response(raw)
         except subprocess.TimeoutExpired:
             raise AgentError("Codex timed out") from None
         except (OSError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):

@@ -210,6 +210,17 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(json.loads(data), dict(snapshots=[self.snap], knowledge=self.knowledge, categories={}, personal_scope="@personal"))
         self.assertFalse(options["cwd"].exists())
 
+    def test_file_response_is_read_with_a_byte_limit(self, run):
+        run.side_effect = self.fake
+        self.code = 0
+        self.output = encode(RESULT)
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as full_read:
+            self.adapter.propose([], [])
+            self.assertFalse(any(call.args[0].name == "answer.json" for call in full_read.call_args_list))
+        self.output = b" " * (512 * 1024) + encode(RESULT)
+        with self.assertRaisesRegex(AgentError, "size limit"):
+            self.adapter.propose([], [])
+
     def test_no_stale_or_partial_success(self, run):
         run.side_effect = self.fake
         (self.root / "answer.json").write_bytes(encode(RESULT))

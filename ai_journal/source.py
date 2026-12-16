@@ -81,12 +81,19 @@ def check_path(path: Path) -> None:
             raise ValueError("Linked path")
 
 
+_MAX_INPUT_BYTES = 4 * 1024 * 1024
+
+
 def _read(path: Path) -> dict[str, object]:
     check_path(path.absolute())
     if not path.is_file():
         raise ValueError("Expected a regular file")
     try:
-        data = json.loads(path.read_bytes().decode("utf-8"), object_pairs_hook=_unique)
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_INPUT_BYTES + 1)
+        if len(raw) > _MAX_INPUT_BYTES:
+            raise ValueError("JSON input exceeds the size limit")
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except RecursionError as exc:
         raise ValueError("JSON nesting exceeds the parser limit") from exc
     if not isinstance(data, dict):

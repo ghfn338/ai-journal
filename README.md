@@ -81,6 +81,19 @@ that B supersedes A, both versions retain source links, two events remain
 in the daily journal and a new process adds no duplicates. The test removes
 its synthetic files on completion.
 
+Set AI_JOURNAL_DEMO_MAX_CALLS before starting the demo to change the per-run
+attempt quota. The default is 2. Values from 0 to 999999 are accepted.
+An attempt consumes quota when handed to the model runner, including a failed
+attempt. The counter resets with the adapter and is not a daily or monetary
+limit. The built-in demonstration needs two attempts for its two updates.
+
+Configuration and source JSON are limited to 4 MiB per file. Model output
+and diagnostics are captured with separate 512 KiB limits. Setup stdout has a
+4 MiB limit for the bundled catalog. Exceeding a limit fails the current
+update before canonical commit. See the [security checklist](docs/security-checklist.md)
+for open limitations and the [recovery procedure](docs/security-operations.md)
+for backup and incident handling.
+
 ## Obsidian reading vault
 
 Choose a separate output directory and generate the reading vault from committed

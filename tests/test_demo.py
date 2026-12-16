@@ -5,6 +5,7 @@ from io import StringIO
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -14,7 +15,7 @@ from ai_journal.agent import AgentError
 from ai_journal.demo import _INITIAL, _REVISION, _scenario
 from ai_journal.demo_transport import (
     MODEL, DemoCodex, ModelResult, _command, _demo_home, _login_command, _read_events, _run,
-    _text_only_catalog, _worker_env,
+    _invoke, _is_native_reconnect, _text_only_catalog, _worker_env,
 )
 
 
@@ -72,16 +73,64 @@ class Guard(unittest.TestCase):
                 _demo_home()
 
     def test_real_adapter_cannot_start_a_third_process(self):
-        with TemporaryDirectory() as temp, \
+        with TemporaryDirectory() as temp, patch.dict("os.environ", {"AI_JOURNAL_DEMO_MAX_CALLS": "2"}), \
                 patch("ai_journal.demo_transport.saved_chatgpt_home", return_value=Path("unused")), \
                 patch("ai_journal.demo_transport._prepare_catalog", return_value=Path("unused.json")):
             adapter = DemoCodex(Path("codex.exe"), Path(temp))
-        result = ModelResult({"operations": [], "summary": ""}, 0, {})
-        adapter.results.extend([result, result])
-        with patch("ai_journal.demo_transport._run") as launch:
-            with self.assertRaisesRegex(AgentError, "at most two model calls"):
+            result = ModelResult({"operations": [], "summary": ""}, 0, {})
+            with patch("ai_journal.demo_transport._run", return_value=result) as launch:
                 adapter.propose([], [])
-        launch.assert_not_called()
+                adapter.propose([], [])
+                with self.assertRaisesRegex(AgentError, "quota exhausted"):
+                    adapter.propose([], [])
+            self.assertEqual(launch.call_count, 2)
+
+    def test_configured_quota_counts_failed_attempt_and_keeps_update_uncommitted(self):
+        with TemporaryDirectory() as temp, patch.dict("os.environ", {"AI_JOURNAL_DEMO_MAX_CALLS": "1"}):
+            root = Path(temp)
+            with patch("ai_journal.demo_transport.saved_chatgpt_home", return_value=root), \
+                    patch("ai_journal.demo_transport._prepare_catalog", return_value=root / "catalog.json"):
+                adapter = DemoCodex(root / "codex.exe", root)
+            (root / "chat.json").write_text('{"complete":true,"messages":[]}', encoding="utf-8")
+            cfg = root / "config.json"
+            runtime, vault = root / "runtime", root / "vault"
+            cfg.write_text(json.dumps({"input_root": str(root), "runtime": str(runtime), "chats": {
+                "S": {"path": "chat.json", "platform": "local", "project": "P", "origin_ref": "S"},
+            }}), encoding="utf-8")
+            vault.mkdir()
+            args = ["update", "--config", str(cfg), "--vault", str(vault)]
+            with patch("ai_journal.demo_transport._run", side_effect=AgentError("synthetic failure")) as launch:
+                self.assertEqual(main(args, adapter=adapter), 1)
+                self.assertEqual(adapter.attempts, 1)
+                self.assertEqual(main(args, adapter=adapter), 1)
+                self.assertIn("quota exhausted", adapter.failure)
+                launch.assert_called_once()
+            self.assertFalse((runtime / "state.json").exists())
+            self.assertEqual(list(vault.iterdir()), [])
+
+    def test_capture_rejects_oversized_stdout_and_stderr_during_capture(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            exe = Path(sys.executable)
+            for stream in ("stdout", "stderr"):
+                script = (f"import sys; sys.{stream}.buffer.write(b'x' * (3 * 1024 * 1024)); "
+                          f"sys.{stream}.flush(); import time; time.sleep(10)")
+                with self.subTest(stream=stream), self.assertRaisesRegex(AgentError, "capture limit"):
+                    _invoke(exe, root, root, [str(exe), "-c", script], prompt=b"", timeout=3)
+            echoed = _invoke(exe, root, root,
+                             [str(exe), "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                             prompt=b"synthetic", timeout=3)
+            self.assertEqual((echoed.returncode, echoed.stdout, echoed.stderr), (0, b"synthetic", b""))
+
+    def test_reconnect_matches_only_complete_service_messages(self):
+        address = "wss://chatgpt.com/backend-api/codex/responses"
+        notice = f"Reconnecting... 4/5 (unexpected status 403 Forbidden: <html>test, url: {address}, cf-ray: test-DME)"
+        self.assertTrue(_is_native_reconnect(notice))
+        self.assertTrue(_is_native_reconnect(f"Reconnecting... 2/5 ({address})"))
+        for malformed in (notice + " unrelated", notice.replace("4/5", "6/5"),
+                          notice.replace("403 Forbidden", "400 Bad Request")):
+            with self.subTest(malformed=malformed):
+                self.assertFalse(_is_native_reconnect(malformed))
 
     def test_only_one_completed_answer_without_tool_events(self):
         reconnect = {"type": "error", "message": "Reconnecting... 2/5 "

@@ -57,10 +57,10 @@ class SourceTests(unittest.TestCase):
     def reject_before_read(self, name):
         self.entry["path"] = name
         self.save()
-        with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
+        with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
             with self.assertRaises((ValueError, OSError)):
                 self.load()
-            read.assert_called_once_with(self.config)
+            opened.assert_called_once_with(self.config, "rb")
 
     def test_paths(self):
         for path in (str(self.file), "/a", "../outside", r"..\a", r"C:\a", "C:a", "folder/C:a",
@@ -102,6 +102,20 @@ class SourceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_sources(self.config)
                 self.assertFalse(self.directory.exists())
+
+    def test_input_size_checked_with_bounded_read_before_parsing(self):
+        from ai_journal import source
+
+        path = self.root / "bounded.json"
+        exact = b'{"complete":true,"messages":[]}'
+        path.write_bytes(exact)
+        with patch.object(source, "_MAX_INPUT_BYTES", len(exact), create=True):
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")):
+                self.assertEqual(source._read(path), {"complete": True, "messages": []})
+                with path.open("ab") as stream:
+                    stream.write(b" ")
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    source._read(path)
 
     def test_excessively_nested_json_is_an_input_error(self):
         depth = sys.getrecursionlimit() + 100

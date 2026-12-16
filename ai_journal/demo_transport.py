@@ -5,18 +5,24 @@ from hashlib import file_digest
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import shutil
 import subprocess
+from threading import Thread
 from time import monotonic
 
-from .agent import AgentError, OUTPUT_SCHEMA, ProposalBatch, _prompt, _unique, parse_response
+from .agent import (
+    AgentError, OUTPUT_SCHEMA, ProposalBatch, _MAX_MODEL_RESPONSE_BYTES, _prompt, _unique, parse_response,
+)
 from .source import SourceSnapshot, check_path
 
 MODEL = "gpt-6.1-sol"
 _CODEX_SHA256 = "a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b"
 
-_MAX_OUTPUT = 512 * 1024
+_MAX_OUTPUT = _MAX_MODEL_RESPONSE_BYTES
+_MAX_SETUP_OUTPUT = 4 * 1024 * 1024
+_CAPTURE_CHUNK = 64 * 1024
 _DISABLED = (
     "shell_tool", "code_mode", "send_message_to_user_async", "view_image",
     "image_generation", "browser_use", "browser_use_external", "computer_use",
@@ -76,13 +82,60 @@ def _sandbox(executable: Path, job: Path, readable: tuple[Path, ...],
 
 def _invoke(executable: Path, job: Path, auth_home: Path, args: list[str],
             *, prompt: bytes | None = None, timeout: int = 15) -> subprocess.CompletedProcess:
+    deadline = monotonic() + timeout
+    results = Queue()
+    stdout_limit = _MAX_OUTPUT if prompt is not None else _MAX_SETUP_OUTPUT
+
+    def capture(label, stream, limit):
+        try:
+            captured = bytearray()
+            with stream:
+                while chunk := stream.read1(min(_CAPTURE_CHUNK, limit + 1 - len(captured))):
+                    if len(captured) + len(chunk) > limit:
+                        raise AgentError(f"Codex {label} exceeded the capture limit")
+                    captured.extend(chunk)
+            results.put((label, bytes(captured)))
+        except (AgentError, OSError) as exc:
+            results.put((label, exc))
+
+    def send(stream):
+        try:
+            with stream:
+                stream.write(prompt)
+        except BrokenPipeError:
+            pass
+        except OSError as exc:
+            results.put(("stdin", exc))
+            return
+        results.put(("stdin", None))
+
+    process = None
     try:
-        return subprocess.run(args, input=prompt, cwd=job, env=_worker_env(executable, job, auth_home),
-                              capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+        process = subprocess.Popen(
+            args, cwd=job, env=_worker_env(executable, job, auth_home),
+            stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        Thread(target=capture, args=("stdout", process.stdout, stdout_limit), daemon=True).start()
+        Thread(target=capture, args=("stderr", process.stderr, _MAX_OUTPUT), daemon=True).start()
+        if process.stdin is not None:
+            Thread(target=send, args=(process.stdin,), daemon=True).start()
+        output = {}
+        for _ in range(2 if prompt is None else 3):
+            label, value = results.get(timeout=max(0, deadline - monotonic()))
+            if isinstance(value, Exception):
+                raise value
+            output[label] = value
+        code = process.wait(timeout=max(0, deadline - monotonic()))
+        return subprocess.CompletedProcess(args, code, output["stdout"], output["stderr"])
+    except (Empty, subprocess.TimeoutExpired):
         raise AgentError("The MXC Codex process timed out") from None
     except OSError as exc:
-        raise AgentError(f"Cannot start Codex under MXC ({type(exc).__name__})") from None
+        raise AgentError(f"Cannot read or start Codex under MXC ({type(exc).__name__})") from None
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
 
 
 def _login_command(executable: Path, job: Path, demo_home: Path) -> list[str]:
@@ -171,29 +224,35 @@ def _command(executable: Path, job: Path, auth_home: Path, catalog: Path) -> lis
     return [*args, "-"]
 
 
+_CODEX_WEBSOCKET = r"wss://chatgpt\.com/backend-api/codex/responses"
+_HTTP_403 = "unexpected status 403 Forbidden"
+_HTTP_403_HTML = re.escape(_HTTP_403) + (
+    r":\s*<html(?:\s|>)[\s\S]*, url: " + _CODEX_WEBSOCKET + r"(?:, cf-ray: [a-zA-Z0-9-]+)?"
+)
+
+
 def _is_native_reconnect(message: object) -> bool:
     if not isinstance(message, str):
         return False
-    timeout = re.fullmatch(r"Reconnecting\.\.\. ([1-9][0-9]*)/([1-9][0-9]*) \(request timed out\)", message)
-    if timeout:
-        attempt, total = timeout.groups()
-        return (len(attempt), attempt) <= (len(total), total)
-    return (message.startswith("Reconnecting...")
-            and "wss://chatgpt.com/backend-api/codex/responses" in message)
+    retry = re.fullmatch(r"Reconnecting\.\.\. ([1-9][0-9]*)/([1-9][0-9]*) \(([\s\S]+)\)", message)
+    if not retry:
+        return False
+    attempt, total, reason = retry.groups()
+    if (len(attempt), attempt) > (len(total), total):
+        return False
+    return reason == "request timed out" or re.fullmatch(
+        _CODEX_WEBSOCKET + "|" + _HTTP_403_HTML, reason
+    ) is not None
 
 
 def _is_native_https_fallback(message: object) -> bool:
     if not isinstance(message, str):
         return False
     prefix = "Falling back from WebSockets to HTTPS transport. "
-    notice = prefix + "unexpected status 403 Forbidden"
-    if message in (notice, prefix + "request timed out"):
-        return True
-    return re.fullmatch(
-        re.escape(notice) + r":\s*<html(?:\s|>)[\s\S]*, url: "
-        r"wss://chatgpt\.com/backend-api/codex/responses(?:, cf-ray: [a-zA-Z0-9-]+)?",
-        message,
-    ) is not None
+    if not message.startswith(prefix):
+        return False
+    reason = message[len(prefix):]
+    return reason in (_HTTP_403, "request timed out") or re.fullmatch(_HTTP_403_HTML, reason) is not None
 
 
 def _failure(result: subprocess.CompletedProcess, operation: str) -> str:
@@ -321,6 +380,11 @@ class DemoCodex:
     def __init__(self, executable: Path, scratch: Path):
         self.executable = executable
         self.scratch = scratch
+        configured = os.environ.get("AI_JOURNAL_DEMO_MAX_CALLS", "2")
+        if not re.fullmatch(r"[0-9]{1,6}", configured):
+            raise AgentError("AI_JOURNAL_DEMO_MAX_CALLS must be an integer from 0 to 999999")
+        self.max_calls = int(configured)
+        self.attempts = 0
         self.results: list[ModelResult] = []
         self.failure: str | None = None
         setup = scratch / "codex-setup"
@@ -330,11 +394,15 @@ class DemoCodex:
 
     def propose(self, snapshots: list[SourceSnapshot], knowledge: list[dict]) -> ProposalBatch:
         try:
-            if len(self.results) >= 2 or self.failure:
-                raise AgentError("The demo permits at most two model calls")
-            job = self.scratch / f"codex-{len(self.results) + 1}"
+            if self.attempts >= self.max_calls:
+                raise AgentError(f"Demo model call quota exhausted ({self.attempts}/{self.max_calls})")
+            if self.failure:
+                raise AgentError("The demo stopped after a failed model call")
+            job = self.scratch / f"codex-{self.attempts + 1}"
             job.mkdir()
-            result = _run(self.executable, job, self.auth_home, self.catalog, _prompt(snapshots, knowledge))
+            prompt = _prompt(snapshots, knowledge)
+            self.attempts += 1
+            result = _run(self.executable, job, self.auth_home, self.catalog, prompt)
             self.results.append(result)
             return result.batch
         except AgentError as exc:
