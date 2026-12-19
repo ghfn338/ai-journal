@@ -115,7 +115,13 @@ def _regular(info: os.stat_result) -> bool:
             and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _read(path: Path, *, root: Path | None = None) -> dict[str, object]:
+class InputSizeLimitError(ValueError):
+    def __init__(self, size: int):
+        super().__init__("JSON input exceeds the size limit")
+        self.size = size
+
+
+def _read_bytes(path: Path, *, root: Path | None = None, limit: int) -> bytes:
     path = path.absolute()
     check_path(path)
     selected = path.lstat()
@@ -128,18 +134,27 @@ def _read(path: Path, *, root: Path | None = None) -> dict[str, object]:
         root = expected.parent
     if expected.parts[:len(root.parts)] != root.parts or expected == root:
         raise ValueError("Selected file outside approved root")
+    with path.open("rb") as stream:
+        fd = stream.fileno()
+        opened = os.fstat(fd)
+        actual = _opened_path(fd)
+        # Exact canonical components also handle case-sensitive Windows directories.
+        if (actual.parts != expected.parts or not _regular(opened)
+                or not os.path.samestat(selected, opened)):
+            raise ValueError("Opened file differs from selected file")
+        if opened.st_size > limit:
+            raise InputSizeLimitError(opened.st_size)
+        raw = stream.read(opened.st_size)
+        after = os.fstat(fd)
+        if (len(raw) != opened.st_size or after.st_size != opened.st_size
+                or after.st_mtime_ns != opened.st_mtime_ns or not _regular(after)):
+            raise ValueError("File changed during read")
+    return raw
+
+
+def _read(path: Path, *, root: Path | None = None) -> dict[str, object]:
+    raw = _read_bytes(path, root=root, limit=_MAX_INPUT_BYTES)
     try:
-        with path.open("rb") as stream:
-            fd = stream.fileno()
-            opened = os.fstat(fd)
-            actual = _opened_path(fd)
-            # Exact canonical components also handle case-sensitive Windows directories.
-            if (actual.parts != expected.parts or not _regular(opened)
-                    or not os.path.samestat(selected, opened)):
-                raise ValueError("Opened file differs from selected file")
-            raw = stream.read(_MAX_INPUT_BYTES + 1)
-        if len(raw) > _MAX_INPUT_BYTES:
-            raise ValueError("JSON input exceeds the size limit")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except RecursionError as exc:
         raise ValueError("JSON nesting exceeds the parser limit") from exc

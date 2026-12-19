@@ -221,5 +221,82 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("New value", pages["Проекты/Bench project/Systems/Stable subject.md"].decode())
 
 
+
+    def publish_legacy_paths(self, project):
+        publisher = presentation._publication(self.runtime, self.output)
+        publisher.state.mkdir(parents=True)
+        self.output.mkdir(exist_ok=True)
+        labels = {project: {"name": project, "folder": project}}
+        publisher.apply(None, "0" * 64,
+                        presentation._Pages(self.runtime, self.vault, self.view, labels).render())
+
+    def test_first_publication_has_a_readable_project_path_and_internal_metadata(self):
+        project = "g-p-0123456789abcdef"
+        self.view.notes["K-A"][0]["project"] = project
+        self.view.conflicts.clear()
+        self.write_canonical()
+        presentation.remember_project_name(self.runtime, project, "Стенд")
+        self.publish()
+        self.assertFalse((self.output / "Проекты" / project).exists())
+        self.assertFalse((self.output / "Проекты" / (project + ".md")).exists())
+        page = self.output / "Проекты/Стенд.md"
+        self.assertIn(f"<!-- ai-journal: project-id {project} -->", page.read_text(encoding="utf8"))
+
+    def test_verified_project_name_renames_view_and_keeps_user_referenced_redirects(self):
+        project = "g-p-0123456789abcdef"
+        for key in ("K-A", "K-B"):
+            self.view.notes[key][0]["project"] = project
+        self.view.conflicts.clear()
+        self.write_canonical()
+        canonical = self.files(self.vault)
+        self.publish_legacy_paths(project)
+        original = self.files(self.output)
+        old_note, obsolete = sorted(p for p in original if project in p.parts)
+        old_index = Path("Проекты", project + ".md")
+        external = self.output.parent / "Reading list.md"
+        # Keep the Markdown and Obsidian references from a user page outside the generated directory.
+        external.write_text(f"[[{self.output.name}/{old_index.with_suffix('').as_posix()}]]\n"
+                            f"[Open]({self.output.name}/{presentation.quote(old_note.as_posix())})",
+                            encoding="utf8")
+        before = external.read_bytes()
+        presentation.remember_project_name(self.runtime, project, "Личка")
+        presentation.publish(self.runtime, self.vault, self.output, link_scope=self.output.parent)
+        self.assertEqual(external.read_bytes(), before)
+        self.assertFalse((self.output / obsolete).exists())
+        self.assertEqual(self.files(self.vault), canonical)
+        renamed = self.output / "Проекты" / "Личка"
+        self.assertEqual(len(list(renamed.rglob("*.md"))), 2)
+        self.assertIn("Личка", (self.output / "Проекты.md").read_text(encoding="utf-8"))
+        self.assertIn("Личка", (self.output / "Проекты" / "Личка.md").read_text(encoding="utf-8"))
+        for old in (old_index, old_note):
+            text = (self.output / old).read_text(encoding="utf-8")
+            self.assertIn("переехала", text)
+            link, = re.findall(r"\]\(([^<\s)]+)\)", text)
+            self.assertTrue((self.output / old.parent / unquote(link)).is_file())
+        self.assertEqual((self.output / "My note.md").read_bytes(), original[Path("My note.md")])
+        after = self.files(self.output)
+        presentation.publish(self.runtime, self.vault, self.output, link_scope=self.output.parent)
+        self.assertEqual(self.files(self.output), after)
+        external.write_text("Ссылка удалена пользователем.", encoding="utf8")
+        presentation.publish(self.runtime, self.vault, self.output, link_scope=self.output.parent)
+        self.assertFalse((self.output / old_note).exists())
+        self.assertFalse((self.output / old_index).exists())
+        self.assertFalse((self.output / "Проекты" / project).exists())
+
+    def test_project_name_migration_does_not_overwrite_edited_page(self):
+        project = "g-p-0123456789abcdef"
+        self.view.notes["K-A"][0]["project"] = project
+        self.view.conflicts.clear()
+        self.write_canonical()
+        self.publish_legacy_paths(project)
+        old = self.output / "Проекты" / (project + ".md")
+        old.write_text("User changes", encoding="utf-8")
+        presentation.remember_project_name(self.runtime, project, "Личка")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertEqual(old.read_text(encoding="utf-8"), "User changes")
+        self.assertFalse((self.output / "Проекты" / "Личка.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
