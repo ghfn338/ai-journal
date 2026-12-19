@@ -40,6 +40,10 @@ def _choice(*values: str) -> dict:
 
 _TEXT = {"type": "string", "pattern": r"\S"}
 _VERSION = {"type": "integer", "minimum": 1}
+AUTHOR_BY_STATUS = {"user_decision": "user", "ai_recommendation": "assistant"}
+AUTHOR_EVIDENCE = "Every operation must cite at least one offered message from the required author: " + (
+    "; ".join(f"{status} requires {author}" for status, author in AUTHOR_BY_STATUS.items())
+) + ". If that evidence is missing, omit the operation. Do not relabel the claim to bypass this rule."
 _REF = _record(source_id=_TEXT, snapshot_id=_TEXT, author=_TEXT, quote=_TEXT,
                locator={"type": "integer", "minimum": 0})
 
@@ -58,7 +62,7 @@ def _operation(action: str, *, organize: bool = False) -> dict:
         status=_choice("user_decision", "user_report", "ai_recommendation",
                        "hypothesis", "verified_result", "correction"),
         review_status=_choice(*review), content=_TEXT,
-        source_refs={"type": "array", "minItems": 1, "items": _REF},
+        source_refs={"type": "array", "minItems": 1, "items": _REF, "description": AUTHOR_EVIDENCE},
         **organization,
     )
 

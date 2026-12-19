@@ -1,10 +1,10 @@
-﻿"""Pure synthetic T-01 snapshots and T-03 proposals."""
+"""Pure synthetic T-01 snapshots and T-03 proposals."""
 from copy import deepcopy
 from dataclasses import replace
 import unittest
 
 from ai_journal import source
-from ai_journal.validate import Resolution, validate_batch
+from ai_journal.validate import Resolution, ValidationRejection, validate_batch
 
 
 def snapshot(name="old", project="P"):
@@ -51,6 +51,24 @@ class ValidationTests(unittest.TestCase):
     def reject(self, *ops, **options):
         with self.assertRaises(ValueError):
             self.check(*ops, **options)
+
+    def test_reference_diagnostic_does_not_disclose_input(self):
+        reference = ref(self.chat)
+        for field, value, reason in (
+            ("source_id", "external", "source_not_offered"),
+            ("snapshot_id", "different", "snapshot_mismatch"),
+            ("locator", 999, "locator_out_of_range"),
+            ("author", "assistant", "author_mismatch"),
+            ("quote", "PRIVATE_SYNTHETIC_QUOTE", "quote_not_verbatim"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValidationRejection) as caught:
+                    self.check(dict(self.edit, source_refs=[reference, dict(reference, **{field: value})]))
+                self.assertEqual(caught.exception.diagnostic(), dict(reason=reason, operation=1, reference=2))
+                self.assertNotIn("PRIVATE_SYNTHETIC_QUOTE", str(caught.exception))
+        with self.assertRaises(ValidationRejection) as outdated:
+            self.check(dict(self.edit, expected_version=3))
+        self.assertEqual(outdated.exception.diagnostic(), dict(reason="version_mismatch", operation=1))
 
     def test_create_identity_and_collision(self):
         result = self.check(self.create).operations[0]

@@ -1,5 +1,6 @@
 """Single local update. No product transport has been approved."""
 import argparse
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
@@ -10,7 +11,7 @@ from uuid import uuid4
 from . import source, state, storage
 from .agent import Adapter
 from .commit import commit_session
-from .validate import CheckedBatch, Resolution, validate_batch
+from .validate import CheckedBatch, Resolution, ValidationRejection, validate_batch
 
 
 def _now() -> str:
@@ -25,7 +26,12 @@ def _current(view: storage.View, project: str) -> list[dict]:
 
 
 def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
-         resolutions: tuple[Resolution, ...] = ()) -> int:
+         resolutions: tuple[Resolution, ...] = (),
+         progress: Callable[[str], None] | None = None,
+         source_guard: Callable[[storage.View, list[source.SourceSnapshot]], None] | None = None,
+         run_id: str | None = None,
+         on_rejection: Callable[[dict[str, str | int]], None] | None = None,
+         review_proposal: Callable | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "demo":
         demo_parser = argparse.ArgumentParser(prog="python -m ai_journal demo", allow_abbrev=False)
@@ -40,30 +46,38 @@ def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--vault", required=True, type=Path)
     args = parser.parse_args(argv)
+    def report(value: str) -> str:
+        if progress is not None:
+            progress(value)
+        return value
+
     phase = "configuration"
     try:
+        report(phase)
         settings = source.load_settings(args.config)
         runtime = settings.runtime
         vault = args.vault.absolute()
-        phase = "lock or recovery"
+        phase = report("lock or recovery")
         with commit_session(runtime, vault) as session:
             start = _now()
-            phase = "checkpoint or managed Markdown"
+            phase = report("checkpoint or managed Markdown")
             source.check_path(runtime / "state.json")
             previous = state.read_state(runtime)
             view, hashes = storage.read_view(runtime, vault)
-            phase = "source missing, unsafe or incomplete"
+            phase = report("source missing, unsafe or incomplete")
             inputs = source.load_sources(settings)
             changed = state.select_changed(previous, inputs)
             if not changed and not resolutions:
                 print("No changes")
                 return 0
+            if source_guard is not None:
+                source_guard(view, inputs)
             if changed and adapter is None:
                 print("T-03 blocked: isolated Codex transport unavailable", file=sys.stderr)
                 return 1
 
             batches = []
-            phase = "decision validation"
+            phase = report("decision validation")
             projects = {s["project"] for s in changed}
             projects.update(view.conflicts[d.conflict_id].proposal["project"] for d in resolutions)
             for project in sorted(projects):
@@ -75,9 +89,11 @@ def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
                              if any(c.conflict_id == d.conflict_id for c in conflicts)]
                 proposal = {"operations": [], "summary": ""}
                 if selected:
-                    phase = "adapter"
+                    phase = report("adapter")
                     proposal = deepcopy(adapter.propose(deepcopy(selected), deepcopy(records)))
-                phase = "proposal validation"
+                phase = report("proposal validation")
+                if selected and review_proposal is not None:
+                    proposal = review_proposal(proposal, selected, records, conflicts)
                 authorized = selected
                 if decisions:
                     authorized = [s for s in inputs if s["project"] == project]
@@ -96,18 +112,20 @@ def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
                                  tuple(d for b in batches for d in b.close_intents), "")
             if len(batch.close_intents) != len(resolutions):
                 raise ValueError("Unknown decision")
-            phase = "Markdown staging"
-            run = state.Run(run_id=uuid4().hex, status="succeeded", started_at=start,
+            phase = report("Markdown staging")
+            run = state.Run(run_id=run_id or uuid4().hex, status="succeeded", started_at=start,
                             finished_at=_now(), error=None,
                             input_snapshots={s["source_id"]: s["fingerprint"] for s in changed})
             artifacts = storage.prepare(runtime, view, batch, run).artifacts
             expected = {a.target: hashes.get(a.target) for a in artifacts}
             staged = {a.target: sha256(a.staged.read_bytes()).hexdigest() for a in artifacts}
-            phase = "transaction (retry to recover)"
+            phase = report("transaction (retry to recover)")
             session.commit(previous, run, settings.required, inputs, artifacts, expected, staged)
         print("Updated", *(str(a.target) for a in artifacts if a.target.parent == Path("daily")))
         return 0
-    except Exception:
+    except Exception as error:
+        if on_rejection is not None and isinstance(error, ValidationRejection):
+            on_rejection(error.diagnostic())
         print("Update failed:", phase, file=sys.stderr)
         return 1
 

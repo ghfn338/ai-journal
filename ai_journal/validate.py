@@ -1,4 +1,4 @@
-﻿"""Pure T-04 checks. The caller supplies current state and authenticates decisions."""
+"""Pure T-04 checks. The caller supplies current state and authenticates decisions."""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -58,9 +58,55 @@ class CheckedBatch:
     summary: str
 
 
-def _require(condition: bool, message: str) -> None:
+class ValidationRejection(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.operation: int | None = None
+        self.reference: int | None = None
+
+    def diagnostic(self) -> dict[str, str | int]:
+        details: dict[str, str | int] = {"reason": self.reason}
+        if self.operation is not None:
+            details["operation"] = self.operation
+        if self.reference is not None:
+            details["reference"] = self.reference
+        return details
+
+
+_REASONS = {
+    "Invalid T-03 batch": "batch_schema",
+    "Invalid input lists": "input_lists",
+    "Invalid or duplicate source": "invalid_source_snapshot",
+    "Invalid message": "invalid_source_message",
+    "Invalid snapshot fingerprint": "invalid_snapshot_fingerprint",
+    "Invalid reference": "reference_schema",
+    "Invalid conflict": "invalid_conflict_state",
+    "Invalid conflict target": "invalid_conflict_target",
+    "Ambiguous open conflicts": "ambiguous_open_conflicts",
+    "Expected trusted resolution": "untrusted_resolution",
+    "Unknown or closed conflict": "unknown_or_closed_conflict",
+    "Invalid or repeated resolution": "invalid_or_repeated_resolution",
+    "Invalid choice or revision": "invalid_resolution_choice",
+    "Duplicate knowledge ID": "duplicate_knowledge_id",
+    "Invalid project": "invalid_project",
+    "Mixed projects": "mixed_project_references",
+    "Missing author evidence": "missing_author_evidence",
+    "Knowledge ID collision": "knowledge_already_exists",
+    "Organization label too long": "organization_label_too_long",
+    "The item's scope needs user review": "placement_requires_review",
+    "Repeated target": "repeated_target",
+    "Ambiguous project for duplicate check": "ambiguous_duplicate_project",
+    "Duplicate content": "duplicate_content",
+    "Repeated conflict": "repeated_conflict",
+    "Missing matching approval": "missing_matching_approval",
+    "Missing approved revision": "missing_approved_revision",
+}
+
+
+def _require(condition: bool, message: str, reason: str | None = None) -> None:
     if not condition:
-        raise ValueError(message)
+        raise ValidationRejection(reason or _REASONS[message], message)
 
 
 def _selected(snapshots: list[SourceSnapshot]) -> dict[str, SourceSnapshot]:
@@ -84,19 +130,21 @@ def _selected(snapshots: list[SourceSnapshot]) -> dict[str, SourceSnapshot]:
 def _project(ref: Reference, selected: dict[str, SourceSnapshot]) -> str:
     _require(agent._matches(ref, agent._REF), "Invalid reference")
     snap = selected.get(ref["source_id"])
+    _require(snap is not None, "Unknown source or locator", "source_not_offered")
+    _require(snap["snapshot_id"] == ref["snapshot_id"], "Unknown source or locator", "snapshot_mismatch")
     i = ref["locator"]
-    _require(snap is not None and snap["snapshot_id"] == ref["snapshot_id"]
-             and i < len(snap["messages"]), "Unknown source or locator")
+    _require(i < len(snap["messages"]), "Unknown source or locator", "locator_out_of_range")
     msg = snap["messages"][i]
-    _require(msg["author"] == ref["author"] and ref["quote"] in msg["content"],
-             "Invalid author or quote")
+    _require(msg["author"] == ref["author"], "Invalid author or quote", "author_mismatch")
+    _require(ref["quote"] in msg["content"], "Invalid author or quote", "quote_not_verbatim")
     return snap["project"]
 
 
 def _target(current: dict, key: str, version: int, project: str) -> None:
-    _require(type(key) is str and key in current and type(version) is int
-             and current[key]["version"] == version and current[key].get("project") == project,
-             "Unknown or stale target")
+    _require(type(key) is str and key in current, "Unknown or stale target", "unknown_knowledge")
+    _require(type(version) is int and current[key]["version"] == version,
+             "Unknown or stale target", "version_mismatch")
+    _require(current[key].get("project") == project, "Unknown or stale target", "knowledge_project_mismatch")
 
 
 def _decisions(conflicts: Sequence[Conflict], resolutions: Sequence[Resolution],
@@ -152,7 +200,7 @@ def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowle
         selected = _selected(snapshots)
         records = [agent._knowledge(item) for item in knowledge]
     except agent.AgentError as error:
-        raise ValueError("Invalid T-03 inputs") from error
+        raise ValidationRejection("invalid_validator_inputs", "Invalid T-03 inputs") from error
     current = {item["knowledge_id"]: item for item in records}
     _require(len(current) == len(records), "Duplicate knowledge ID")
     projects = {snap["project"] for snap in selected.values()}
@@ -175,55 +223,65 @@ def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowle
             categories.setdefault((record.get("project", ""), catalog.normalized(name)), name)
     proposed, touched, matched = set(), set(), set()
     operations, opened = [], []
-    for raw in deepcopy(batch["operations"]):
-        refs = raw["source_refs"]
-        projects = {_project(ref, selected) for ref in refs}
-        _require(len(projects) == 1, "Mixed projects")
-        project = projects.pop()
-        author = {"user_decision": "user", "ai_recommendation": "assistant"}.get(raw["status"])
-        _require(author is None or any(r["author"] == author for r in refs), "Missing author evidence")
-        action, key = raw["action"], raw["knowledge_id"]
-        identity = (project, raw["content"])
-        if action == "create":
-            key = "K-" + source._digest(source._canonical(identity))
-            _require(key not in current, "Knowledge ID collision")
-            if "title" in raw:
-                raw["title"] = " ".join(raw["title"].split())
-                raw["category"] = " ".join(raw["category"].split())
-                _require(len(raw["title"]) <= 120 and len(raw["category"]) <= 80, "Organization label too long")
-                raw["category"] = catalog.safe_name(raw["category"], catalog.UNCATEGORIZED)
-                category_key = (project, catalog.normalized(raw["category"]))
-                if raw["placement"] == "assigned":
-                    raw["category"] = categories.setdefault(category_key, raw["category"])
-                else:
-                    raw["category"] = categories.get(category_key, raw["category"])
-                    raw["review_status"] = "needs_review"
-        else:
-            _target(current, key, raw["expected_version"], project)
-            _require(current[key].get("placement") != "needs_review" or action == "unchanged",
-                     "The item's scope needs user review")
-        _require(key not in touched, "Repeated target")
-        touched.add(key)
-        if action in ("create", "revise"):
-            _require((None, raw["content"]) not in existing, "Ambiguous project for duplicate check")
-            owners = existing.get(identity)
-            if owners:
-                _require(action == "revise" and owners == {key}
-                         and _metadata_changed(current[key], raw), "Duplicate content")
-            _require(identity not in proposed, "Duplicate content")
-            proposed.add(identity)
-        checked = CheckedOperation(**{**raw, "knowledge_id": key, "project": project})
-        if action == "conflict":
-            cid = "C-" + source._digest(source._canonical([project, key, raw["expected_version"],
-                                                          raw["content"]]))
-            _require(key not in blocked and cid not in known, "Repeated conflict")
-            opened.append(Conflict(cid, checked))
-        else:
-            if action == "revise" and key in blocked:
-                _require(key in decisions and decisions[key].approved_revision == raw,
-                         "Missing matching approval")
-                matched.add(key)
-            operations.append(checked)
+    for operation, raw in enumerate(deepcopy(batch["operations"]), 1):
+        try:
+            refs = raw["source_refs"]
+            projects = set()
+            for reference, ref in enumerate(refs, 1):
+                try:
+                    projects.add(_project(ref, selected))
+                except ValidationRejection as error:
+                    error.reference = reference
+                    raise
+            _require(len(projects) == 1, "Mixed projects")
+            project = projects.pop()
+            author = agent.AUTHOR_BY_STATUS.get(raw["status"])
+            _require(author is None or any(r["author"] == author for r in refs), "Missing author evidence")
+            action, key = raw["action"], raw["knowledge_id"]
+            identity = (project, raw["content"])
+            if action == "create":
+                key = "K-" + source._digest(source._canonical(identity))
+                _require(key not in current, "Knowledge ID collision")
+                if "title" in raw:
+                    raw["title"] = " ".join(raw["title"].split())
+                    raw["category"] = " ".join(raw["category"].split())
+                    _require(len(raw["title"]) <= 120 and len(raw["category"]) <= 80, "Organization label too long")
+                    raw["category"] = catalog.safe_name(raw["category"], catalog.UNCATEGORIZED)
+                    category_key = (project, catalog.normalized(raw["category"]))
+                    if raw["placement"] == "assigned":
+                        raw["category"] = categories.setdefault(category_key, raw["category"])
+                    else:
+                        raw["category"] = categories.get(category_key, raw["category"])
+                        raw["review_status"] = "needs_review"
+            else:
+                _target(current, key, raw["expected_version"], project)
+                _require(current[key].get("placement") != "needs_review" or action == "unchanged",
+                         "The item's scope needs user review")
+            _require(key not in touched, "Repeated target")
+            touched.add(key)
+            if action in ("create", "revise"):
+                _require((None, raw["content"]) not in existing, "Ambiguous project for duplicate check")
+                owners = existing.get(identity)
+                if owners:
+                    _require(action == "revise" and owners == {key}
+                             and _metadata_changed(current[key], raw), "Duplicate content")
+                _require(identity not in proposed, "Duplicate content")
+                proposed.add(identity)
+            checked = CheckedOperation(**{**raw, "knowledge_id": key, "project": project})
+            if action == "conflict":
+                cid = "C-" + source._digest(source._canonical([project, key, raw["expected_version"],
+                                                              raw["content"]]))
+                _require(key not in blocked and cid not in known, "Repeated conflict")
+                opened.append(Conflict(cid, checked))
+            else:
+                if action == "revise" and key in blocked:
+                    _require(key in decisions and decisions[key].approved_revision == raw,
+                             "Missing matching approval")
+                    matched.add(key)
+                operations.append(checked)
+        except ValidationRejection as error:
+            error.operation = operation
+            raise
     _require(matched == {k for k, d in decisions.items() if d.choice == "revise"},
              "Missing approved revision")
     return CheckedBatch(tuple(operations), tuple(opened), deepcopy(tuple(decisions.values())),
