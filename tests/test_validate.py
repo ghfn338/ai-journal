@@ -3,7 +3,8 @@ from copy import deepcopy
 from dataclasses import replace
 import unittest
 
-from ai_journal import source
+from ai_journal import agent, source
+from ai_journal.desktop_batches import BATCH_INSTRUCTIONS
 from ai_journal.validate import Resolution, ValidationRejection, validate_batch
 
 
@@ -168,6 +169,24 @@ class ValidationTests(unittest.TestCase):
         rec = dict(self.edit, kind="recommendation", status="ai_recommendation")
         self.reject(rec)
         self.check(dict(rec, source_refs=[assistant]))
+
+    def test_batch_prompt_and_schema_declare_the_unchanged_author_check(self):
+        for status, kind, correct in (("user_decision", "decision", 1),
+                                      ("ai_recommendation", "recommendation", 0)):
+            with self.subTest(status=status):
+                required_author = self.chat["messages"][correct]["author"]
+                self.assertIn(f"{status} requires {required_author}", BATCH_INSTRUCTIONS)
+                valid = dict(self.edit, status=status, kind=kind, source_refs=[ref(self.chat, correct)])
+                wrong = dict(valid, source_refs=[ref(self.chat, 1 - correct)])
+                # A byte-for-byte valid citation can still come from the wrong evidentiary author.
+                self.assertTrue(agent._matches(batch(wrong), agent.OUTPUT_SCHEMA))
+                with self.assertRaises(ValidationRejection) as caught:
+                    self.check(wrong)
+                self.assertEqual(caught.exception.diagnostic(), {"reason": "missing_author_evidence", "operation": 1})
+                self.check(valid)
+        for operation_schema in agent.OUTPUT_SCHEMA["properties"]["operations"]["items"]["anyOf"]:
+            self.assertEqual(operation_schema["properties"]["source_refs"]["description"], agent.AUTHOR_EVIDENCE)
+        self.assertIn("If that evidence is missing, omit the operation.", BATCH_INSTRUCTIONS)
 
     def test_snapshot(self):
         for field, value in [("allowed", 1), ("complete", False), ("fingerprint", "fake")]:

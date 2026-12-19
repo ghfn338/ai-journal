@@ -221,10 +221,13 @@ def _message(raw: dict, source_id: str, index: int) -> SourceMessage:
 
 def _normalize(root: Path, key: str, entry: dict) -> dict:
     _fields(entry, {"path", "platform", "project", "origin_ref"})
+    return normalize_messages(key, entry, _read(_listed(root, entry["path"]), root=root))
+
+
+def normalize_messages(key: str, entry: dict, raw: dict) -> dict:
     chat = SourceChat(source_id=_digest(_text(key).encode("utf-8")), allowed=True,
                       platform=_text(entry["platform"]), project=_text(entry["project"]),
                       origin_ref=_text(entry["origin_ref"]))
-    raw = _read(_listed(root, entry["path"]), root=root)
     _fields(raw, {"complete", "messages"})
     if raw["complete"] is not True or not isinstance(raw["messages"], list):
         raise ValueError("Expected a complete message array")
