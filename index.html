@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#15131b">
+  <meta name="description" content="AI Journal превращает выбранные переписки ChatGPT в базу знаний Obsidian с версиями, источниками и дневником.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>AI Journal — решения из ChatGPT в Obsidian</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="analytics-config.js" defer></script>
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#content">Перейти к содержанию</a>
+  <header class="top">
+    <div class="wrap bar">
+      <a class="brand" href="./" aria-label="AI Journal, начало страницы"><span class="mark" aria-hidden="true"><i></i><i></i></span>AI Journal</a>
+      <nav aria-label="По странице">
+        <a href="#product">Возможности</a>
+        <a href="#flow">Как работает</a>
+        <a href="#install">Установка</a>
+      </nav>
+      <a class="repo" href="https://github.com/ghfn338/ai-journal">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main id="content">
+    <section class="hero wrap" aria-labelledby="intro">
+      <div class="hero-copy">
+        <p class="eyebrow"><span></span> Плагин Obsidian · Windows 11</p>
+        <h1 id="intro">Решения из ChatGPT <em>в базе знаний</em></h1>
+        <p class="lede">AI Journal превращает выбранные переписки в актуальные заметки Obsidian. В каждой записи можно открыть источник и проследить, как менялось решение.</p>
+        <div class="actions">
+          <a class="button primary" data-event="download_click" href="https://github.com/ghfn338/ai-journal/releases/download/v0.1.5/ai-journal-0.1.5.zip">Скачать v0.1.5 <span aria-hidden="true">↓</span></a>
+          <a class="button secondary" data-event="guide_open" href="https://github.com/ghfn338/ai-journal/blob/v0.1.5/docs/windows-quickstart.md">Инструкция <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="build-meta">Windows x64 проверен · Открытый код MIT</p>
+      </div>
+      <figure class="hero-figure">
+        <div class="window">
+          <div class="window-bar"><span class="lamp" aria-hidden="true"></span><span>AI Journal / Требует внимания</span></div>
+          <img src="media/09-review-version.png" alt="Окно AI Journal сравнивает предложение изменить порог стенда до 65 °C с текущей версией 60 °C" width="1282" height="1003" fetchpriority="high">
+        </div>
+        <figcaption><span>Синтетический проект «Стенд испытаний»</span><a href="#screens">Смотреть интерфейс ↓</a></figcaption>
+      </figure>
+    </section>
+
+    <section class="section wrap split" aria-labelledby="problem">
+      <div>
+        <p class="eyebrow"><span></span> Проблема</p>
+        <h2 id="problem">Решение легко теряется в длинной переписке</h2>
+        <p>Обсуждение продолжается, предположения чередуются с договорённостями, а прежние решения пересматриваются. Когда нужно вернуться к задаче, приходится перечитывать чат и заново выяснять, что действует сейчас.</p>
+      </div>
+      <div class="decision-example" aria-label="Пример истории синтетического решения">
+        <div class="sample-top"><span>Порог стенда</span><small>Пример</small></div>
+        <div class="decision-row"><span class="version old">v1</span><span>60 °C</span><span class="row-label">В истории</span></div>
+        <div class="decision-row"><span class="version new">v2</span><span>65 °C</span><span class="row-label">Актуальное решение</span></div>
+        <div class="source-label"><span aria-hidden="true">“</span> Цитата ведёт к исходной реплике.</div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="product" aria-labelledby="feature-title">
+      <p class="eyebrow"><span></span> Возможности</p>
+      <h2 id="feature-title">Знания с контекстом</h2>
+      <div class="cards">
+        <article><span class="card-symbol" aria-hidden="true">↻</span><h3>Актуализация</h3><p>Обновляйте знания из выбранных чатов. При повторном запуске обработанные фрагменты пропускаются.</p></article>
+        <article><span class="card-symbol" aria-hidden="true">≡</span><h3>История версий</h3><p>Предыдущие версии остаются доступны вместе с источниками и датами изменений.</p></article>
+        <article><span class="card-symbol" aria-hidden="true">“</span><h3>Дословные цитаты</h3><p>Сверяйте автора и исходную реплику. AI Journal проверяет цитату перед сохранением.</p></article>
+        <article><span class="card-symbol" aria-hidden="true">◷</span><h3>Ежедневный дневник</h3><p>Новые знания, изменения и предложения на проверку доступны по датам из базы Obsidian.</p></article>
+        <article><span class="card-symbol" aria-hidden="true">✓</span><h3>Ручное рассмотрение</h3><p>Примите предложение как новое знание, обновите выбранную запись, отклоните его или оставьте на проверке. Эти действия выполняются локально.</p></article>
+      </div>
+    </section>
+
+    <section class="section wrap" id="screens" aria-labelledby="gallery-title">
+      <p class="eyebrow"><span></span> Интерфейс</p>
+      <h2 id="gallery-title">Как это выглядит в Obsidian</h2>
+      <p>Реальные снимки плагина на синтетических данных.</p>
+      <div id="gallery-controls" class="gallery-controls" aria-label="Снимки интерфейса" hidden>
+        <button type="button" data-shot="setup" aria-pressed="false">Компоненты</button>
+        <button type="button" data-shot="chats" aria-pressed="false">Выбор чатов</button>
+        <button type="button" data-shot="preview" aria-pressed="false">Предпросмотр</button>
+        <button type="button" data-shot="base" aria-pressed="true">База знаний</button>
+        <button type="button" data-shot="review" aria-pressed="false">Проверка предложения</button>
+      </div>
+      <figure class="gallery">
+        <img id="gallery-image" src="media/07-knowledge-base.png" alt="Главная страница синтетической базы AI Journal со ссылками на проекты, дневник и раздел проверки" width="1060" height="760" loading="lazy">
+        <figcaption><span id="gallery-caption" aria-live="polite">Главная страница базы знаний</span><a id="gallery-link" href="media/07-knowledge-base.png">Снимок в полном размере ↗</a></figcaption>
+      </figure>
+    </section>
+
+    <section class="section wrap" id="flow" aria-labelledby="flow-title">
+      <p class="eyebrow"><span></span> Как работает</p>
+      <h2 id="flow-title">От переписки до заметки</h2>
+      <ol class="flow">
+        <li><strong>ChatGPT</strong><span>Переписки в проектах</span></li>
+        <li><strong>AI ChatBridge</strong><span>Сохраняет экспорт в выбранном хранилище</span></li>
+        <li><strong>AI Journal</strong><span>Показывает выбранный текст, проверяет ответ модели</span></li>
+        <li><strong>Obsidian</strong><span>Хранит заметки, версии и дневник</span></li>
+      </ol>
+      <p class="callout"><strong>Вы контролируете отправку.</strong> ChatBridge обновляет экспорт по вашему действию. AI Journal отправляет выбранный текст в ChatGPT только после подтверждения. База знаний остаётся в локальном хранилище Obsidian.</p>
+    </section>
+
+    <section class="section wrap install" id="install" aria-labelledby="install-title">
+      <div class="install-head">
+        <p class="eyebrow"><span></span> Установка</p>
+        <h2 id="install-title">Первый запуск на Windows 11</h2>
+        <p>Сначала подготовьте хранилище и локальный экспорт.</p>
+        <a class="text-link" data-event="guide_open" href="https://github.com/ghfn338/ai-journal/blob/v0.1.5/docs/windows-quickstart.md">Пошаговое руководство со скриншотами ↗</a>
+      </div>
+      <ol class="steps">
+        <li><div><h3>Установите Obsidian Desktop</h3><p><a href="https://obsidian.md/download">Скачайте Obsidian</a> и создайте хранилище.</p></div></li>
+        <li><div><h3>Подключите AI ChatBridge</h3><p>Скачайте <a href="https://github.com/Sundowna/obsidian-ai-chatbridge/releases/download/0.65.9/main.js">main.js</a>, <a href="https://github.com/Sundowna/obsidian-ai-chatbridge/releases/download/0.65.9/manifest.json">manifest.json</a> и <a href="https://github.com/Sundowna/obsidian-ai-chatbridge/releases/download/0.65.9/styles.css">styles.css</a> из релиза 0.65.9 в <code>.obsidian/plugins/ai-chatbridge/</code>. Включите плагин в разделе «Сторонние плагины» и сохраните нужные переписки с исходными JSON. Поддерживается также <a href="https://github.com/Sundowna/obsidian-ai-chatbridge/releases/tag/0.65.6">релиз 0.65.6</a>.</p></div></li>
+        <li><div><h3>Установите AI Journal</h3><p>Распакуйте <a data-event="download_click" href="https://github.com/ghfn338/ai-journal/releases/download/v0.1.5/ai-journal-0.1.5.zip">ZIP v0.1.5</a> в <code>.obsidian/plugins/</code> и включите AI Journal. В настройках нажмите «Установить необходимые компоненты», если проверка обнаружила отсутствующие среды.</p></div></li>
+        <li><div><h3>Выберите источники и начните</h3><p>Подключите найденный экспорт ChatBridge, войдите через ChatGPT и выберите проект и чаты. Запустите обновление, просмотрите объём и подтвердите отправку.</p></div></li>
+      </ol>
+    </section>
+
+    <section class="section wrap split limits" aria-labelledby="system">
+      <div>
+        <p class="eyebrow"><span></span> Система</p>
+        <h2 id="system">Что потребуется</h2>
+        <ul>
+          <li>Windows 11 x64 и Obsidian Desktop 1.11.4 или новее. Нативная установка на ARM64 пока отдельно не проверена.</li>
+          <li>Локальный экспорт текстовых переписок проектов ChatGPT из совместимой сборки ChatBridge 0.65.6 или 0.65.9.</li>
+          <li>Аккаунт ChatGPT и доступ к модели. Обработка может расходовать лимиты аккаунта или кредиты.</li>
+        </ul>
+        <p><a class="text-link" href="https://github.com/ghfn338/ai-journal/releases/download/v0.1.5/SHA256SUMS">Контрольная сумма ZIP ↗</a></p>
+      </div>
+      <div class="limits-panel">
+        <h3>Компоненты v0.1.5</h3>
+        <p>Плагин использует совместимые установленные Python и Node.js. По вашему согласию он скачает с официальных сайтов только недостающие среды. Обе загрузки вместе занимают около 52 МиБ на x64.</p>
+        <p>Перед запуском AI Journal проверяет SHA‑256. Переносимые среды сохраняются в профиле Windows. Системные установки и PATH остаются прежними.</p>
+        <h3>Конфиденциальность и качество</h3>
+        <p>При подтверждении выбранный текст передаётся модели. История и заметки хранятся локально. Полнота удалённых чатов зависит от экспорта, а проверка цитат помогает сверять ответ с источником. Спорные выводы требуют вашей проверки.</p>
+        <a class="text-link" href="https://github.com/ghfn338/ai-journal/blob/v0.1.5/SECURITY.md">Проверки безопасности ↗</a>
+      </div>
+    </section>
+
+    <section class="wrap endcap" aria-labelledby="end">
+      <div><h2 id="end">Попробуйте AI Journal</h2><p>Начните с одного проекта и выберите знакомую переписку.</p></div>
+      <div class="actions">
+        <a class="button primary" data-event="download_click" href="https://github.com/ghfn338/ai-journal/releases/download/v0.1.5/ai-journal-0.1.5.zip">Скачать ZIP <span aria-hidden="true">↓</span></a>
+        <a class="button secondary" data-event="feedback_click" href="https://github.com/ghfn338/ai-journal/issues">Обратная связь <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <a class="brand" href="./" aria-label="AI Journal, начало страницы"><span class="mark" aria-hidden="true"><i></i><i></i></span>AI Journal</a>
+    <a href="https://github.com/ghfn338/ai-journal/releases/tag/v0.1.5">Релиз v0.1.5</a>
+    <a data-event="feedback_click" href="https://github.com/ghfn338/ai-journal/issues">Обратная связь</a>
+    <details class="privacy" id="privacy">
+      <summary>Аналитика</summary>
+      <p id="analytics-status">Аналитика отключена.</p>
+      <div id="analytics-controls" hidden>
+        <p>С согласия отправляются только события посещения и переходов. В запросах нет текста переписок, идентификаторов посетителя или адреса предыдущей страницы. Приёмник может видеть сетевой адрес, как при обычном запросе.</p>
+        <a id="analytics-policy" href="">Политика аналитики ↗</a>
+        <div class="actions">
+          <button class="button primary" id="analytics-allow" type="button">Разрешить</button>
+          <button class="button secondary" id="analytics-deny" type="button">Отключить</button>
+        </div>
+      </div>
+    </details>
+  </footer>
+</body>
+</html>
