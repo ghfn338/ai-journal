@@ -78,6 +78,142 @@ class ChatBridgeTests(unittest.TestCase):
         self.assertEqual(report["projects"][PROJECT]["verified"], 0)
         self.assertEqual(report["real_model_use"], "blocked")
 
+    def test_preview_labels_match_verified_fragments_without_changing_sources(self):
+        import io
+        from ai_journal import desktop_real
+        from obsidian.preview import labels
+
+        self.inv["known"][CHAT]["item"]["title"] = "Synthetic chat title"
+        self.msg["create_time"] = EPOCH - 10
+        self.set_pages()
+        self.write(self.history, self.data)
+        app = self.root / "preview-runtime"
+        opts = {"vault": str(self.vault), "computer": "", "raw_root": "",
+                "account": "trial", "project": PROJECT}
+        original = chatbridge.verify_build
+        events = []
+        with patch.object(chatbridge, "verify_build",
+                          side_effect=lambda vault, *_: original(vault, sha256(BUILD).hexdigest())):
+            self.assertEqual(desktop_real.execute(app, opts, events.append, io.BytesIO(), preview_one=True), 1)
+            plan, = [e for e in events if e["type"] == "batch_plan"]
+            snapshot, = json.loads(plan["preview"]["context"])["snapshots"]
+            key = snapshot["source_id"]
+            overlay = labels(opts | {"ids": [[key, snapshot["snapshot_id"]], ["0" * 64, "1" * 64]]})
+            self.assertEqual(set(overlay), {key})
+            self.assertEqual(overlay[key]["title"], "Synthetic chat title")
+            self.assertEqual(overlay[key]["date"], "2026-12-16T17:59:50+00:00")
+            self.assertEqual(labels(opts | {"ids": [[key, "0" * 64]]}), {})
+        self.assertEqual(events[-1]["code"], "cancelled")
+        self.assertFalse((app / "real-trial/runtime/state.json").exists())
+
+    def test_chat_scope_controls_reads_model_context_and_checkpoint(self):
+        import io
+        from ai_journal import desktop_real, state, storage
+
+        b, c, d, e, foreign = [f"{n}" * 8 + "-" + f"{n}" * 4 + "-" + f"{n}" * 4
+                               + "-" + f"{n}" * 4 + "-" + f"{n}" * 12 for n in "2345a"]
+        contents = {
+            CHAT: "Термический предел насоса выбран 65 градусов.",
+            b: "Термический предел насоса утверждён. HIDDEN_B.",
+            c: "Протокол упаковки использует картон.",
+            d: "Рабочие столы изготавливаются из сосны.",
+            e: "Часы выставки с девяти до семнадцати.",
+            foreign: "FOREIGN_PROJECT_MARKER",
+        }
+        leaves = {}
+        for index, (chat, text) in enumerate(contents.items()):
+            project = OTHER if chat == foreign else PROJECT
+            name = f"Raw export/selection-{index}.json"
+            self.add_chat(chat, project, name)
+            self.inv["known"][chat]["item"]["title"] = f"Conversation {index}"
+            page = dict(self.primary, conversation_id=chat, gizmo_id=project)
+            page["messages"] = [{**self.msg, "content": {"content_type": "text", "parts": [text]}}]
+            self.index[chat]["pageHashes"] = [self.write(self.vault / name, page)]
+            leaves[chat] = Path(name).name
+        self.web["chatProgress"].update(saved=len(contents), total=len(contents))
+        self.write(self.history, self.data)
+        with patch.object(source, "_read_bytes", wraps=source._read_bytes) as read:
+            catalog = self.run_check(account=None, catalog_scope=("trial", PROJECT))
+            self.assertEqual({row["id"] for row in catalog["chats"]}, set(contents) - {foreign})
+            self.assertEqual(catalog["chats"][0]["title"], "Conversation 0")
+            self.assertFalse(any(call.kwargs["root"].name == "Raw export" for call in read.call_args_list))
+            read.reset_mock()
+            report = self.run_check(chat_ids=[CHAT])
+            self.assertFalse(report["issues"])
+            self.assertEqual({call.args[0].name for call in read.call_args_list
+                              if call.kwargs["root"].name == "Raw export"}, {leaves[CHAT]})
+        for scope, error in (([], "invalid_chat_selection"), ([CHAT, CHAT], "invalid_chat_selection"),
+                             ([CHAT, foreign], "selected_chat_unavailable")):
+            with self.subTest(scope=scope):
+                with self.assertRaisesRegex(chatbridge.PreflightError, error):
+                    self.run_check(chat_ids=scope)
+
+        app = self.root / "app"
+        opts = {"vault": str(self.vault), "computer": "", "raw_root": "", "account": "trial", "project": PROJECT}
+        refs = {}
+        original = chatbridge.verify_build
+
+        def execute(scope, expected, *, wrong_ref=None, wrong_target=None):
+            events, sent = [], []
+            pipe = io.BytesIO()
+            def emit(event):
+                events.append(event)
+                pos = pipe.tell()
+                if event["type"] in {"batch_plan", "batch_ready"}:
+                    pipe.write(b'{"continue":true}\n')
+                if event["type"] == "propose":
+                    context = json.loads(event["context"])
+                    self.assertNotIn(contents[foreign], event["context"])
+                    if b not in (scope or []) and scope is not None:
+                        self.assertNotIn("HIDDEN_B", event["context"])
+                    snapshot, = context["snapshots"]
+                    message, = snapshot["messages"]
+                    text = message["content"]
+                    chat, = [key for key, value in contents.items() if value == text]
+                    sent.append(chat)
+                    ref = {**{k: snapshot[k] for k in ("source_id", "snapshot_id")},
+                           **{k: message[k] for k in ("locator", "author")}, "quote": text}
+                    refs[chat] = ref
+                    proposal = {"kind": "decision", "status": "user_decision", "review_status": "unreviewed",
+                                "content": text, "source_refs": [ref if wrong_ref is None else wrong_ref]}
+                    if wrong_target:
+                        proposal.update(action="revise", knowledge_id=wrong_target, expected_version=1)
+                    else:
+                        proposal.update(action="create", knowledge_id=None, expected_version=None, placement="assigned",
+                                        title=f"Tема {leaves[chat]}", category="Испытания")
+                    answer = {"operations": [proposal], "summary": ""}
+                    pipe.write((json.dumps({"text": json.dumps(answer)}) + "\n").encode())
+                pipe.seek(pos)
+            with patch.object(chatbridge, "verify_build",
+                              side_effect=lambda vault, *_: original(vault, sha256(BUILD).hexdigest())):
+                code = desktop_real.execute(app, opts | {"chat_ids": scope}, emit, pipe, series=True)
+            self.assertEqual(sent, expected)
+            return code, events
+
+        self.assertEqual(execute([b], [b])[0], 0)
+        runtime = app / "real-trial/runtime"
+        canonical = app / "real-trial/canonical"
+        checkpoint = state.read_state(runtime)
+        before, _ = storage.read_view(runtime, canonical)
+        hidden_key, = before.notes
+        for invalid in ({"wrong_ref": refs[b]}, {"wrong_target": hidden_key}):
+            code, events = execute([CHAT], [CHAT], **invalid)
+            self.assertEqual(code, 1)
+            self.assertEqual(events[-1]["validation"]["reason"],
+                             "source_not_offered" if "wrong_ref" in invalid else "knowledge_outside_chat_selection")
+            self.assertEqual(state.read_state(runtime), checkpoint)
+            self.assertEqual(storage.read_view(runtime, canonical)[0], before)
+        self.assertEqual(execute([CHAT], [CHAT])[0], 0)
+        self.assertEqual(execute([c, d], [c, d])[0], 0)
+        self.assertEqual(execute(None, [e])[0], 0)
+        final = state.read_state(runtime)
+        self.assertEqual(set(final["source_fingerprints"]), {refs[chat]["source_id"] for chat in set(contents) - {foreign}})
+        current, _ = storage.read_view(runtime, canonical)
+        self.assertEqual(current.notes[hidden_key], before.notes[hidden_key])
+        self.assertEqual(len(current.notes), 5)
+        self.assertEqual(execute(None, [])[0], 0)
+        self.assertEqual(state.read_state(runtime), final)
+
     def test_shared_vault_keeps_export_and_user_files_separate(self):
         import io
         from ai_journal import desktop_real, state
@@ -142,6 +278,9 @@ class ChatBridgeTests(unittest.TestCase):
         self.assertTrue(record["published"])
         summary = summarize(app, [checkpoint["last_committed_run_id"]], str(self.vault))
         self.assertEqual(summary["groups"]["created"]["count"], 1)
+        link, = summary["groups"]["created"]["links"]
+        self.assertEqual(link["title"], "Test knowledge")
+        self.assertTrue((output / link["path"]).is_file())
         self.assertFalse((app / "real-trial").exists())
         self.assertEqual(execute(selected, reject_model=True)[1][-1]["changed"], False)
         self.assertEqual(state.read_state(runtime), checkpoint)
@@ -391,6 +530,11 @@ class ChatBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(chatbridge.PreflightError, "unsupported_chatbridge_build") as error:
             self.run_check(expected_hash=None)
         self.assertEqual(error.exception.details["detected_version"], "0.65.6")
+        self.assertIn("0.65.9", error.exception.details["supported_versions"])
+        self.write(self.plugin / "manifest.json", {"id": "ai-chatbridge", "version": "0.65.9"})
+        with self.assertRaisesRegex(chatbridge.PreflightError, "unsupported_chatbridge_build") as error:
+            self.run_check(expected_hash=None)
+        self.assertEqual(error.exception.details["detected_version"], "0.65.9")
         with self.assertRaisesRegex(chatbridge.PreflightError, "chatbridge_not_installed"):
             chatbridge.preflight(self.root, None)
         with self.assertRaisesRegex(chatbridge.PreflightError, "vault_not_found"):

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,6 +33,21 @@ export async function* frames(stream) {
 function childEnv() {
   return Object.fromEntries(['SystemRoot', 'PATH', 'TEMP', 'TMP']
     .filter(key => Object.hasOwn(process.env, key)).map(key => [key, process.env[key]]));
+}
+
+function previewLabels(python, selection, ids) {
+  const { vault, computer, raw_root, account, project, chat_ids } = selection;
+  return new Promise(resolve => {
+    const child = execFile(python, ['-E', '-s', '-B', '-m', 'obsidian.preview'], {
+      cwd: repository, env: childEnv(), encoding: 'utf8', windowsHide: true,
+      timeout: 15_000, maxBuffer: 160 * 1024,
+    }, (error, output) => {
+      if (error) { resolve({}); return; }
+      try { resolve(JSON.parse(output)); } catch { resolve({}); }
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({ vault, computer, raw_root, account, project, chat_ids, ids }) + '\n');
+  });
 }
 
 function localResponse(url, options) {
@@ -175,11 +190,19 @@ async function main() {
         try {
           const input = (await control.next()).value;
           const series = action === 'run-real-series';
+          const selection = series ? input?.selection : input;
+          if (action !== 'catalog-real' && action !== 'inspect-real' &&
+              (!selection || !Object.hasOwn(selection, 'chat_ids'))) {
+            emit({ type: 'failure', code: 'source_check_failed', issues: { invalid_chat_selection: 1 } });
+            return 1;
+          }
           return await realTrial({ python, root, catalog: action === 'catalog-real',
             previewOne: action === 'run-real-one' || action === 'run-real-one-128',
             inspectRun: action === 'inspect-real', series,
             requestLimit: series ? input.request_limit : null, repository,
-            env: childEnv(), frames, control, emit }, series ? input.selection : input);
+            env: childEnv(), frames, control, emit,
+            decoratePreview: (selection, ids) => previewLabels(python, selection, ids) },
+          selection);
         } finally {
           process.stdin.destroy();
           await control.return().catch(() => {});

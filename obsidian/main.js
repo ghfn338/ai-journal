@@ -13,26 +13,26 @@ const offlineHome = 'AI Journal.md';
 const cloudHome = 'Облачное испытание/AI Journal.md';
 const stages = {
   configuration: 'Проверка настроек',
-  recovery: 'Проверка и восстановление транзакции',
-  checkpoint: 'Чтение контрольной точки',
-  sources: 'Проверка разрешённых снимков',
+  recovery: 'Проверка предыдущего обновления',
+  checkpoint: 'Проверка ранее обработанных данных',
+  sources: 'Проверка выбранных переписок',
   plans: 'Отбор изменений',
-  model: 'Получение предложений',
+  model: 'ChatGPT читает переписку',
   validation: 'Проверка предложений и цитат',
   staging: 'Подготовка заметок',
-  commit: 'Фиксация базы знаний',
-  presentation: 'Публикация представления',
+  commit: 'Сохранение знаний',
+  presentation: 'Обновление страниц Obsidian',
 };
 const errors = {
   source_check_failed: 'Локальная проверка источников не пройдена.',
-  request_too_large: 'Даже уменьшенная порция не помещается в локальный лимит запроса.',
+  request_too_large: 'Не удалось уместить данные в один запрос. Размер и причина указаны в подробностях.',
   cancelled: 'Отправка отменена.',
   preview_changed: 'Подготовленный контекст изменился. Откройте предпросмотр заново.',
   model_request_failed: 'Не удалось получить пригодный ответ модели.',
   proposal_invalid: 'Полученный ответ не соответствует формату предложений.',
   proposal_rejected: 'Предложения не прошли проверку цитат, ссылок или версий.',
-  worker_exit_after_result: 'Рабочий процесс завершился с ошибкой после сообщения о публикации.',
-  worker_result_missing: 'Рабочий процесс завершился без итогового сообщения.',
+  worker_exit_after_result: 'Обновление завершилось с ошибкой. Проверяем, сохранились ли знания.',
+  worker_result_missing: 'Обновление прервалось. Проверяем, сохранились ли знания.',
   worker_event_too_large: 'Служебное сообщение превысило допустимый размер.',
   worker_invalid_event: 'Служебное сообщение не удалось прочитать.',
   worker_ui_callback: 'Obsidian не смог обработать служебное сообщение.',
@@ -51,7 +51,7 @@ const errors = {
   credential_storage: 'Не удалось открыть защищённое хранилище Windows.',
   session_busy: 'Сеанс занят другим процессом.',
 };
-const defaultSettings = { root: '', node: '', python: '', selected: [] };
+const defaultSettings = { selected: [] };
 
 const sourceIssues = {
   vault_not_found: 'Папка Vault не найдена. Выберите её заново.',
@@ -62,16 +62,16 @@ const sourceIssues = {
   build_unavailable: 'Не удалось прочитать установленную сборку AI ChatBridge.',
   unsupported_chatbridge_version: 'Эта версия AI ChatBridge пока не проверена.',
   unsupported_chatbridge_build: 'SHA‑256 сборки AI ChatBridge не совпадает с проверенным.',
-  multiple_computer_histories: 'Найдено несколько историй компьютеров. Укажите нужный JSON в расширенных настройках.',
+  multiple_computer_histories: 'ChatBridge хранит несколько историй компьютеров. Проверьте настройки экспорта или выберите другое хранилище.',
   computer_history_not_found: 'История компьютера не найдена. Проверьте, что ChatBridge уже сохранил экспорт.',
   computer_history_unavailable: 'Каталог историй компьютеров недоступен.',
   history_unavailable: 'Не удалось открыть выбранный файл истории компьютера.',
-  invalid_computer_file: 'Укажите только имя файла истории с расширением .json.',
-  chatbridge_settings_unavailable: 'Настройки путей ChatBridge недоступны. Укажите папку JSON в расширенных настройках.',
+  invalid_computer_file: 'Сохранённый источник ChatBridge недоступен. Подключите хранилище заново.',
+  chatbridge_settings_unavailable: 'Настройки ChatBridge недоступны. Проверьте экспорт в ChatBridge.',
   chatbridge_settings_invalid: 'Настройки путей ChatBridge имеют неподдерживаемый формат.',
-  account_path_ambiguous: 'Для аккаунта найдено неоднозначное совпадение. Укажите папку JSON вручную.',
-  raw_root_undetermined: 'По настройкам ChatBridge нельзя однозначно определить папку JSON. Укажите её вручную.',
-  raw_root_not_found: 'Папка исходных JSON не найдена. Проверьте настройки экспорта или задайте путь вручную.',
+  account_path_ambiguous: 'Для аккаунта найдено несколько расположений экспорта. Проверьте настройки в ChatBridge.',
+  raw_root_undetermined: 'Расположение экспорта не определилось. Проверьте настройки в ChatBridge.',
+  raw_root_not_found: 'Папка экспорта не найдена. Проверьте настройки экспорта в ChatBridge.',
   unsafe_configured_raw_root: 'В настройках ChatBridge указан недопустимый путь к JSON.',
   unsafe_raw_root: 'Разрешена только отдельная папка JSON внутри выбранного Vault, без ссылок.',
   invalid_index_pages: 'В индексе повреждён список страниц чата.',
@@ -83,6 +83,9 @@ const sourceIssues = {
   raw_revision_mismatch: 'Метка времени чата не соответствует формату этой версии экспорта.',
   export_overlaps_trial: 'Выбранные Vault вложены друг в друга или пересекаются с локальным профилем AI Journal.',
   raw_overlaps_journal: 'Папка экспорта пересекается с папкой AI Journal. Выберите отдельный каталог JSON в настройках ChatBridge.',
+  invalid_chat_selection: 'Отметьте хотя бы один чат или явно выберите весь проект.',
+  selected_chat_unavailable: 'Один из выбранных чатов больше недоступен в этом проекте. Перечитайте каталог и проверьте выбор.',
+  too_many_catalog_chats: 'Список чатов превышает допустимый размер.',
   raw_outside_approved_root: 'Текущий JSON чата находится вне разрешённой папки экспорта.',
   chatbridge_settings_changed: 'Пути ChatBridge изменились во время проверки. Повторите её после обновления.',
 };
@@ -290,15 +293,14 @@ function insideDirectory(candidate, directory) {
   return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
 }
 
-async function compatibleRuntime(kind, fallback, vault, root, env) {
+async function compatibleRuntime(kind, vault, root, env) {
   const executable = kind + '.exe';
   const args = kind === 'python'
     ? ['-I', '-S', '-c', 'import sys; print(".".join(map(str, sys.version_info[:3])))']
     : ['--use-env-proxy', '--version'];
-  const standard = candidateDirectories(env, kind).map(dir => path.join(dir, executable));
-  const probes = [...standard, ...(typeof fallback === 'string' && path.isAbsolute(fallback) ? [fallback] : [])];
   const seen = new Set();
-  for (const file of probes) {
+  for (const dir of candidateDirectories(env, kind)) {
+    const file = path.join(dir, executable);
     try {
       if (!/\.exe$/i.test(file) || /(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(file)) continue;
       const canonical = realpathSync.native(file);
@@ -411,6 +413,26 @@ function networkEnv(parent, readWindows = windowsProxy) {
 }
 
 const realDefaults = { vault: '', computer: '', raw_root: '', account: '', project: '' };
+const chatIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const maxSelectedChats = 200;
+const runIdPattern = /^[0-9a-f]{32}$/;
+
+function rememberedRuns(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter(id => typeof id === 'string' && runIdPattern.test(id)))].slice(-20_000);
+}
+
+function sourceOptions(config) {
+  return Object.fromEntries(Object.keys(realDefaults).map(key => [key, config[key]]));
+}
+
+function selectedChatIds(value) {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > maxSelectedChats
+      || value.some(id => typeof id !== 'string' || !chatIdPattern.test(id))
+      || new Set(value).size !== value.length) return [];
+  return [...value];
+}
 
 class TrialConsent extends Modal {
   constructor(app, event, respond) {
@@ -422,19 +444,20 @@ class TrialConsent extends Modal {
   onOpen() {
     this.setTitle('Отправить выбранные данные в ChatGPT?');
     const e = this.event;
-    this.contentEl.createEl('p', { text: 'Проект: ' + (e.project_name || e.project) });
-    this.contentEl.createEl('p', { text: 'Проверено чатов: ' + e.verified_chats + ' · изменилось: '
-      + e.changed_chats + ' · проверенный экспорт: ' + e.export_bytes + ' байт.' });
-    this.contentEl.createEl('p', { text: 'Осталось запросов: ' + e.planned_requests + ' · сейчас: '
-      + e.round_requests + ' · модель: ' + e.model + '.' });
+    this.contentEl.addClass('ai-journal-ui');
+    this.contentEl.createEl('h3', { text: e.project_name || 'Выбранный проект' });
+    this.contentEl.createEl('p', { text: (e.chat_scope === 'selected' ? 'Выбранные чаты' : 'Весь проект')
+      + ' · Проверено: ' + e.verified_chats + ' · С изменениями: ' + e.changed_chats });
+    const scope = e.chat_scope === 'selected' ? 'для выбранных переписок' : 'для всего проекта';
+    this.contentEl.createEl('p', { text: 'К отправке: ' + e.round_requests + ' · Оценка ' + scope + ': ' + e.planned_requests });
     this.contentEl.createEl('p', { text: 'Оценка входных токенов: ' + e.approx_round_tokens
-      + ' в этой серии, ' + e.approx_input_tokens + ' для всего текущего плана. Ответы учитываются отдельно.' });
+      + ' в этом запуске, ' + e.approx_input_tokens + ' ' + scope + '. Ответы учитываются отдельно.' });
     if (e.image_parts) this.contentEl.createEl('p', { text: 'В экспорте есть вложения-изображения (' + e.image_parts
       + '). Испытание обрабатывает доступный текст. Содержимое изображений в модель не передаётся.' });
     if (e.series) this.contentEl.createEl('p', { text: 'После подтверждения серия выполняется автоматически. '
-      + 'Остановить или приостановить её можно между запросами. Пауза сохраняет этот снимок до 30 минут.' });
+      + 'Пауза и остановка вступают в силу после текущего запроса. Продолжить можно в течение 30 минут.' });
     this.contentEl.createEl('p', { text: e.preview
-      ? 'Просмотрите источники и контекст единственного запроса. Подтверждение доступно в течение пяти минут.'
+      ? 'Подтверждение отправит один реальный запрос в ChatGPT. Знания из ответа сохранятся после проверки. Отмена ничего не отправляет. Подтверждение доступно в течение пяти минут.'
       : 'Сверьте состав и дату экспорта в ChatBridge. Разрешение действует для показанного набора переписок и истекает через 90 секунд.' });
     let send;
     let approved = false;
@@ -442,7 +465,7 @@ class TrialConsent extends Modal {
     const refresh = () => send?.setDisabled(!approved || !reviewed);
     if (e.preview) {
       const section = this.contentEl.createEl('details');
-      section.createEl('summary', { text: 'Показать источники и контекст · ' + e.preview.size + ' байт запроса' });
+      section.createEl('summary', { text: 'Просмотреть переписку и контекст' });
       section.addEventListener('toggle', () => {
         if (!section.open || reviewed) return;
         reviewed = true;
@@ -456,39 +479,56 @@ class TrialConsent extends Modal {
       .addButton(button => button.setButtonText('Отмена').onClick(() => this.close()))
       .addButton(button => {
         send = button.setButtonText('Отправить в ChatGPT').setWarning().setDisabled(true);
-        send.onClick(() => { this.finish(true); this.close(); });
+        send.onClick(() => { if (approved && reviewed) { this.finish(true); this.close(); } });
       });
   }
 
   renderPreview(section, data) {
-    const body = section.createDiv();
-    body.setAttr('style', 'max-height: 45vh; overflow: auto;');
-    const text = value => {
-      const block = body.createEl('pre', { text: value });
-      block.setAttr('style', 'white-space: pre-wrap; overflow-wrap: anywhere;');
-    };
-    body.createEl('h3', { text: 'Реплики, которые можно цитировать' });
-    for (const item of data.sources) {
-      body.createEl('p', { text: 'Источник ' + (item.source_id ?? '') + ' · снимок ' + item.snapshot_id });
-      for (const message of item.messages) {
-        body.createEl('p', { text: (message.author === 'user' ? 'Пользователь' : 'Ассистент')
-          + ' · локатор ' + message.locator });
-        text(message.content);
+    const request = JSON.parse(data.request);
+    const input = request.input[0].content;
+    const context = JSON.parse(input.slice('DATA JSON\n'.length));
+    const body = section.createDiv({ cls: 'ai-journal-preview' });
+    const text = (parent, value) => parent.createEl('p', { text: value, cls: 'ai-journal-text' });
+    const groups = new Map();
+    for (const snapshot of context.snapshots) {
+      const meta = data.labels?.[snapshot.source_id];
+      const key = meta?.group ?? Object.values(data.labels ?? {})[0]?.group ?? 'preview-chat';
+      if (!groups.has(key)) groups.set(key, { title: meta?.title, messages: [] });
+      const group = groups.get(key);
+      group.title ||= meta?.title;
+      for (const message of snapshot.messages) group.messages.push({ message, date: meta?.date });
+    }
+    body.createEl('h4', { text: 'Переписка, которую обработает ChatGPT' });
+    let number = 0;
+    for (const { title, messages } of groups.values()) {
+      number++;
+      const chat = body.createDiv({ cls: 'ai-journal-chat' });
+      chat.createEl('h5', { text: title || 'Чат · название недоступно (' + number + ')' });
+      for (const { message, date } of messages) {
+        chat.createEl('p', { cls: 'ai-journal-caption',
+          text: (message.author === 'user' ? 'Пользователь' : 'Ассистент') + (date ? ' · ' + new Date(date).toLocaleString('ru-RU') : '') });
+        text(chat, message.content);
       }
     }
-    if (data.tail) {
-      body.createEl('h3', { text: 'Предшествующий текст для контекста' });
-      text(data.tail);
+    if (context.previous_chat_context) {
+      body.createEl('h4', { text: 'Предшествующий текст' });
+      text(body, context.previous_chat_context);
     }
-    if (data.earlier_text_outside_tail) body.createEl('p', { text: 'Более ранний текст в этой порции не передаётся.' });
-    if (data.image_parts) body.createEl('p', { text: 'Содержимое изображений не передаётся.' });
-    if (data.knowledge.length) {
-      body.createEl('h3', { text: 'Ранее подтверждённые знания проекта' });
-      for (const row of data.knowledge) {
-        body.createEl('p', { text: (row.title || 'Запись') + ' · версия ' + row.version });
-        text(row.content);
+    if (context.earlier_text_outside_tail) text(body, 'Более ранний текст здесь не отправляется.');
+    if (context.unavailable_chat_image_parts) text(body, 'Изображения здесь не отправляются.');
+    if (context.knowledge.length) {
+      body.createEl('h4', { text: 'Знания проекта, включённые в запрос' });
+      for (const row of context.knowledge) {
+        body.createEl('p', { cls: 'ai-journal-caption', text: row.title || 'Запись' });
+        text(body, row.content);
       }
     }
+    const details = body.createEl('details');
+    details.createEl('summary', { text: 'Полный запрос и технические сведения · ' + data.size + ' байт' });
+    details.addEventListener('toggle', () => {
+      if (!details.open || details.lastElementChild?.tagName === 'PRE') return;
+      details.createEl('pre', { text: data.request, cls: 'ai-journal-text' });
+    });
   }
 
   finish(approved) {
@@ -516,22 +556,36 @@ function modelUsageText(event) {
 }
 
 class JournalWindow extends Modal {
-  constructor(plugin, testing = false) {
+  constructor(plugin, testing = false, resultOnly = false) {
     super(plugin.app);
     this.plugin = plugin;
     this.testing = testing;
+    this.resultOnly = resultOnly;
   }
 
   onOpen() {
     this.closed = false;
-    this.setTitle(this.testing ? 'Испытание AI Journal' : 'Обновить знания');
-    this.project = this.contentEl.createEl('h3', { text: 'AI Journal' });
+    this.setTitle(this.resultOnly ? 'Последний результат AI Journal' : this.testing ? 'Испытание AI Journal' : 'Обновить знания');
+    this.contentEl.addClass('ai-journal-ui');
+    if (this.resultOnly) {
+      this.summary = this.contentEl.createDiv({ cls: 'ai-journal-summary', attr: { 'aria-live': 'polite' } });
+      const ids = rememberedRuns(this.plugin.settings.lastResultRuns);
+      if (ids.length) void this.showCommittedSummary(new Set(ids));
+      else this.summary.createEl('p', { text: 'Здесь появятся изменения после первого сохранённого обновления в этой версии.' });
+      return;
+    }
+    this.project = this.contentEl.createEl('h3', { text: this.projectName() });
+    this.seriesState = 'idle';
+    if (!this.testing && this.plugin.settings.real.project) {
+      void this.plugin.ensureProjectName?.().then(() => { if (!this.closed && !this.plugin.running) this.project.setText(this.projectName()); });
+    }
     this.counts = this.contentEl.createEl('p');
-    this.meter = this.contentEl.createEl('progress', { attr: { 'aria-label': 'Зафиксировано запросов', hidden: '' } });
+    this.meter = this.contentEl.createEl('progress', { attr: { 'aria-label': 'Сохранено из выбранного объёма', hidden: '' } });
+    this.estimate = this.contentEl.createEl('p', { cls: 'ai-journal-caption' });
     this.stage = this.contentEl.createEl('p', { attr: { 'aria-live': 'polite' } });
     this.tokens = this.contentEl.createEl('p');
     this.status = this.contentEl.createEl('p', { attr: { 'aria-live': 'polite' } });
-    this.summary = this.contentEl.createDiv();
+    this.summary = this.contentEl.createDiv({ cls: 'ai-journal-summary' });
     const details = this.contentEl.createEl('details');
     details.createEl('summary', { text: 'Технические подробности' });
     this.progress = details.createEl('ol');
@@ -542,26 +596,30 @@ class JournalWindow extends Modal {
       let limit;
       new Setting(this.contentEl).setName('Объём обновления').addDropdown(dropdown => dropdown
         .addOption('limited', 'Ограниченное количество запросов')
-        .addOption('all', 'Весь оставшийся объём проекта')
+        .addOption('all', this.plugin.settings.real.chat_ids === null
+          ? 'Весь оставшийся объём проекта' : 'Весь оставшийся объём выбранных переписок')
         .setValue(mode).onChange(next => {
           mode = next;
           limit.settingEl.hidden = mode === 'all';
         }));
       limit = new Setting(this.contentEl).setName('Количество запросов')
         .addText(text => text.setValue(value).onChange(next => { value = next; }));
-      new Setting(this.contentEl).addButton(button => {
-        this.startButton = button.setButtonText('Проверить и обновить').setCta().onClick(() => {
-          const count = Number(value);
-          if (mode === 'limited' && (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(count))) {
-            this.status.setText('Укажите целое положительное число запросов.');
-            return;
-          }
-          return this.run('run-real-series', mode === 'limited' ? count : null);
+      new Setting(this.contentEl)
+        .addButton(button => { this.previewButton = button.setButtonText('Предпросмотр одного запроса')
+          .onClick(() => this.run('run-real-one')); })
+        .addButton(button => {
+          this.startButton = button.setButtonText('Проверить и обновить').setCta().onClick(() => {
+            const count = Number(value);
+            if (mode === 'limited' && (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(count))) {
+              this.status.setText('Укажите целое положительное число запросов.');
+              return;
+            }
+            return this.run('run-real-series', mode === 'limited' ? count : null);
+          });
         });
-      });
       this.controls = new Setting(this.contentEl)
         .addButton(button => { this.pauseButton = button.setButtonText('Приостановить').onClick(() => this.togglePause()); })
-        .addButton(button => button.setButtonText('Остановить').onClick(() => this.stopSeries()));
+        .addButton(button => { this.stopButton = button.setButtonText('Остановить').onClick(() => this.stopSeries()); });
       this.controls.settingEl.hidden = true;
     } else if (this.testing && real) {
       new Setting(this.contentEl).setName('Разрешённый локальный проект')
@@ -575,8 +633,11 @@ class JournalWindow extends Modal {
     } else {
       this.status.setText('Синтетические испытания доступны в расширенных настройках AI Journal.');
     }
-    new Setting(this.contentEl).setName('База знаний')
-      .addButton(button => button.setButtonText('Открыть').onClick(() => this.plugin.openHome().then(opened => { if (opened) this.close(); })));
+    const navigation = new Setting(this.contentEl).setName('База знаний')
+      .addButton(button => button.setButtonText('Открыть главную')
+        .onClick(() => this.plugin.openHome().then(opened => { if (opened) this.close(); })));
+    if (real) navigation.addButton(button => button.setButtonText('Последний результат')
+      .onClick(() => new JournalWindow(this.plugin, false, true).open()));
   }
 
   technical(text) {
@@ -584,25 +645,39 @@ class JournalWindow extends Modal {
     if (this.progress.childElementCount > 40) this.progress.firstElementChild.remove();
   }
 
+  projectName() {
+    const key = this.plugin.settings.real.project;
+    return this.plugin.projectNames?.get(key) || (key ? 'Выбранный проект' : 'Проект не выбран');
+  }
+
+  setSeriesState(state) {
+    this.seriesState = state;
+    if (this.controls) this.controls.settingEl.hidden = state === 'idle';
+    this.pauseButton?.setButtonText(state === 'paused' ? 'Продолжить' : 'Приостановить')
+      .setDisabled(state !== 'running' && state !== 'paused');
+    this.stopButton?.setDisabled(!['running', 'pausing', 'paused', 'resuming'].includes(state));
+  }
+
   togglePause() {
-    if (!this.sendCommand || this.stopping) return;
-    if (this.paused) {
+    if (!this.sendCommand) return;
+    if (this.seriesState === 'paused') {
+      this.setSeriesState('resuming');
       this.sendCommand('resume');
-      this.stage.setText('Возобновление обработки');
-    } else {
+      this.stage.setText('Продолжение обработки…');
+    } else if (this.seriesState === 'running') {
       this.pausePending = true;
+      this.setSeriesState('pausing');
       this.sendCommand('pause');
-      this.stage.setText('Пауза после завершения текущей порции');
+      this.stage.setText('Пауза после завершения текущего запроса');
     }
-    this.pauseButton.setDisabled(true);
   }
 
   stopSeries() {
-    if (!this.sendCommand || this.stopping) return;
+    if (!this.sendCommand || !['running', 'paused', 'pausing', 'resuming'].includes(this.seriesState)) return;
     this.stopping = true;
+    this.setSeriesState('stopping');
     this.sendCommand('stop');
-    this.pauseButton?.setDisabled(true);
-    this.stage.setText('Остановка после текущей порции');
+    this.stage.setText('Остановка после текущего запроса');
   }
 
   onClose() {
@@ -623,13 +698,25 @@ class JournalWindow extends Modal {
       const groups = [['created', 'Новые знания'], ['revised', 'Обновления'],
         ['attention', 'Требуют внимания']];
       this.summary.createEl('h4', { text: 'Изменения за запуск' });
+      let more = false;
       for (const [key, label] of groups) {
         const item = result.groups[key];
         if (!Number.isSafeInteger(item?.count) || !Array.isArray(item.titles)) continue;
-        const names = item.titles.filter(title => typeof title === 'string').join(', ');
+        const links = result.published && Array.isArray(item.links) ? item.links : [];
+        const names = links.length ? '' : item.titles.filter(title => typeof title === 'string').join(', ');
+        if (item.count > links.length) more = true;
         this.summary.createEl('p', { text: label + ' · ' + item.count + (names ? ' — ' + names : '') });
+        if (links.length) {
+          const list = this.summary.createEl('ul');
+          for (const entry of links) {
+            if (typeof entry?.title !== 'string' || !this.plugin.isJournalNotePath(entry.path)) continue;
+            const link = list.createEl('li').createEl('button', { text: entry.title, attr: { type: 'button' } });
+            link.addEventListener('click', async () => { if (await this.plugin.openJournalNote(entry.path)) this.close(); });
+          }
+        }
       }
       if (result.published) {
+        if (more && result.days.length) this.summary.createEl('p', { text: 'Полный список доступен в дневнике.' });
         for (const day of result.days.filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day))) {
           const button = this.summary.createEl('button', { text: 'Открыть дневник · ' + day, attr: { type: 'button' } });
           button.addEventListener('click', async () => { if (await this.plugin.openDiary(day)) this.close(); });
@@ -642,7 +729,7 @@ class JournalWindow extends Modal {
     }
   }
 
-  async reconcile(runId, diagnostic) {
+  async reconcile(runId, diagnostic, committedRuns) {
     if (!/^[0-9a-f]{32}$/.test(runId ?? '')) return false;
     try {
       let evidence;
@@ -655,6 +742,7 @@ class JournalWindow extends Modal {
         this.status.setText(diagnostic + ' Для этой порции фиксация не подтверждена.');
         return true;
       }
+      committedRuns?.add(runId);
       if (evidence.published && this.plugin.matchesHome(evidence.home, home, true)) {
         this.plugin.lastHome = home;
       }
@@ -681,8 +769,11 @@ class JournalWindow extends Modal {
     const series = action === 'run-real-series';
     const real = series || action === 'run-real-one' || action === 'run-real-one-128';
     const host = real ? this.plugin.hostVault?.() : null;
+    const scope = real ? selectedChatIds(this.plugin.settings.real.chat_ids) : [];
     this.startButton?.setDisabled(true);
-    this.project.setText(real ? 'Выбранный проект' : 'Синтетические данные');
+    this.previewButton?.setDisabled(true);
+    this.project.setText(real ? this.projectName() : 'Синтетические данные');
+    this.estimate?.setText('');
     this.counts.setText('');
     this.meter.hidden = true;
     this.stage.setText('');
@@ -692,14 +783,15 @@ class JournalWindow extends Modal {
       + (usedTokens.output?.toLocaleString('ru-RU') ?? '—'));
     showUsage();
     let approvedCount = 0;
-    let projectCount = 0;
-    const showCounts = (completed, remaining = projectCount - completed) => {
+    let plannedCount = 0;
+    const remainingScope = scope === null ? 'по проекту' : 'для выбранных переписок';
+    const showCounts = (completed, remaining = plannedCount - completed) => {
       if (!approvedCount) return;
       this.meter.max = approvedCount;
       this.meter.value = completed;
       this.meter.hidden = false;
-      this.counts.setText('Зафиксировано ' + completed + ' из ' + approvedCount + ' запросов серии'
-        + ' · Осталось запросов по проекту: ' + remaining);
+      this.counts.setText('Сохранено ' + completed + ' из ' + approvedCount + ' запросов выбранного объёма');
+      this.estimate?.setText('Оценка оставшихся запросов ' + remainingScope + ': ' + Math.max(0, remaining));
     };
     let runId;
     let previous;
@@ -713,6 +805,10 @@ class JournalWindow extends Modal {
         this.status.setText('Выберите проект и аккаунт в настройках AI Journal.');
         return;
       }
+      if (real && scope?.length === 0) {
+        this.status.setText('Отметьте чаты или выберите весь проект в настройках AI Journal.');
+        return;
+      }
       if (!real && !this.plugin.settings.selected.length) {
         this.status.setText('Отметьте синтетические проекты в настройках AI Journal.');
         return;
@@ -721,7 +817,10 @@ class JournalWindow extends Modal {
         this.status.setText('Для испытания насоса оставьте выбранным только этот проект.');
         return;
       }
-      this.status.setText('Обработка');
+      const selection = real ? { ...sourceOptions(this.plugin.settings.real), chat_ids: scope,
+        ...(host ? { host_vault: host } : {}) } : null;
+      const input = series ? { selection, request_limit: requestLimit } : selection;
+      this.status.setText('Подготавливаем обновление…');
       let failure;
       let result;
       let terminal;
@@ -733,7 +832,7 @@ class JournalWindow extends Modal {
           }
           this.project.setText(event.project_name || 'Выбранный проект');
           approvedCount = event.round_requests;
-          projectCount = event.planned_requests;
+          plannedCount = event.planned_requests;
           showCounts(0);
           this.stage.setText('Ожидание подтверждения');
           consent = new TrialConsent(this.app, event, answer => {
@@ -742,8 +841,8 @@ class JournalWindow extends Modal {
             this.stopping = false;
             this.paused = false;
             this.sendCommand = command => respond({ id: event.id, command });
-            this.pauseButton.setButtonText('Приостановить').setDisabled(false);
-            this.controls.settingEl.hidden = false;
+            this.setSeriesState('running');
+            this.status.setText('Обновление выполняется.');
           });
           this.consent = consent;
           consent.open();
@@ -758,20 +857,20 @@ class JournalWindow extends Modal {
           this.pausePending = false;
           if (!this.stopping) {
             this.stage.setText('На паузе');
-            this.pauseButton.setButtonText('Продолжить').setDisabled(false);
+            this.setSeriesState('paused');
           }
         }
         if (event.type === 'series_resumed') {
           this.paused = false;
           if (!this.stopping) {
             this.stage.setText('Продолжение обработки');
-            this.pauseButton.setButtonText('Приостановить').setDisabled(false);
+            this.setSeriesState('running');
           }
         }
         if (event.type === 'batch_started') runId = event.run_id;
         if (event.type === 'batch_progress') {
           runId = event.run_id;
-          if (/^[a-f0-9]{32}$/.test(runId)) committedRuns.add(runId);
+          if (runIdPattern.test(runId ?? '')) committedRuns.add(runId);
           showCounts(event.completed, event.remaining);
           if (event.metrics_unavailable) this.technical('Не удалось сохранить метрики порции.');
         }
@@ -789,22 +888,17 @@ class JournalWindow extends Modal {
         if (event.type === 'failure') {
           terminal = event;
           if (real) this.technical(trialFailure(event));
-          failure = (errors[event.code] ?? errors.request_failed) + requestSizeMessage(event.request_size);
-          if (event.committed_batches) failure += ' Сохранено порций: ' + event.committed_batches
-            + '. Осталось: ' + event.remaining_batches + '. Можно продолжить той же кнопкой.';
-          else if (event.canonical_updated) failure += ' Каноническая база уже обновлена.';
+          failure = errors[event.code] ?? 'Обновление не завершилось. Подробности доступны ниже.';
+          if (event.committed_batches) failure = 'Часть обновления сохранена. ' + failure
+            + ' Сохранено запросов: ' + event.committed_batches + '.';
+          else if (event.canonical_updated) failure += ' Знания сохранены. Проверьте доступность заметок.';
         }
         if (event.type === 'result') result = event;
-      }, series ? { selection: { ...this.plugin.settings.real, ...(host ? { host_vault: host } : {}) },
-        request_limit: requestLimit }
-        : real ? { ...this.plugin.settings.real, ...(host ? { host_vault: host } : {}) } : null);
+      }, input);
       this.stage.setText('');
-      if (real) {
-        if (/^[a-f0-9]{32}$/.test(runId ?? '')) committedRuns.add(runId);
-        await this.showCommittedSummary(committedRuns);
-      }
+      this.setSeriesState('idle');
       if (result?.stopped && !result.changed && !exit) {
-        this.status.setText('Серия остановлена. Новые порции не сохранены.');
+        this.status.setText('Обновление остановлено. Новых знаний не сохранено.');
         return;
       }
       if (exit || failure || !result) {
@@ -813,7 +907,7 @@ class JournalWindow extends Modal {
         const uncertain = !terminal || ['commit', 'presentation'].includes(terminal.stage)
           || ['worker_exit_after_result', 'worker_result_missing', 'request_failed']
           .includes(terminal.code);
-        if (!real || !uncertain || !await this.reconcile(runId, diagnostic)) this.status.setText(diagnostic);
+        if (!real || !uncertain || !await this.reconcile(runId, diagnostic, committedRuns)) this.status.setText(diagnostic);
         return;
       }
       const relative = host ? 'AI Journal/' + offlineHome : action === 'run-cloud' ? cloudHome : offlineHome;
@@ -827,13 +921,11 @@ class JournalWindow extends Modal {
         return;
       }
       if (result.stopped) {
-        this.status.setText('Серия остановлена. Сохранено порций: ' + result.committed_batches + '. Осталось: '
-          + result.remaining_batches + '.');
+        this.status.setText('Обновление остановлено. Сохранённая часть доступна в базе знаний.');
         return;
       }
       if (result.remaining_batches) {
-        this.status.setText((series ? 'Выполнен выбранный объём. ' : '') + 'Сохранено порций: ' + result.committed_batches + '. Осталось: ' + result.remaining_batches
-          + '. Для оставшихся данных запустите обновление и подтвердите новый объём.');
+        this.status.setText('Выполнен выбранный объём. Чтобы обработать остаток ' + remainingScope + ', начните новое обновление.');
         return;
       }
       this.status.setText(result.changed ? 'База обновлена. Страница доступна в текущем Vault.'
@@ -841,15 +933,30 @@ class JournalWindow extends Modal {
     } catch (error) {
       const code = Object.hasOwn(errors, error?.code) ? error.code : 'worker_ui_callback';
       const diagnostic = launchErrors[error?.code] ?? trialFailure({ code, stage: previous });
-      if (!real || !await this.reconcile(runId, diagnostic)) this.status.setText(diagnostic);
+      if (!real || !await this.reconcile(runId, diagnostic, committedRuns)) this.status.setText(diagnostic);
     } finally {
       try { consent?.close(); } catch { /* Modal cleanup must not replace the run status. */ }
       this.startButton?.setDisabled(false);
       this.sendCommand = null;
       this.consent = null;
       this.pausePending = this.paused = this.stopping = false;
-      if (this.controls) this.controls.settingEl.hidden = true;
-      this.plugin.running = false;
+      this.setSeriesState('idle');
+      this.previewButton?.setDisabled(false);
+      try {
+        if (committedRuns.size) await this.plugin.rememberLastResult?.(committedRuns);
+      } catch {
+        this.technical('Не удалось сохранить ссылку на последний результат в настройках.');
+      } finally {
+        try {
+          if (real) {
+            const summaryRuns = new Set(committedRuns);
+            if (runIdPattern.test(runId ?? '')) summaryRuns.add(runId);
+            await this.showCommittedSummary(summaryRuns);
+          }
+        } finally {
+          this.plugin.running = false;
+        }
+      }
     }
   }
 }
@@ -861,12 +968,34 @@ class JournalSettings extends PluginSettingTab {
     const { plugin } = this;
     const config = plugin.settings.real;
     const containerEl = status.parentElement;
-    containerEl.createEl('h3', { text: 'Локальный экспорт ChatBridge' });
     const actions = containerEl.createDiv();
     const catalog = containerEl.createDiv();
-    let folderSetting;
-    const updateFolderLabel = () => folderSetting.setDesc(config.vault || 'Папка с установленным ChatBridge');
+    let attempts = 0;
+    const details = advanced.createEl('p', { attr: { 'aria-live': 'polite' } });
+    const overrides = advanced.createDiv();
+    const showSourceError = event => {
+      details.setText(trialFailure(event));
+      overrides.empty();
+      const issues = event?.issues ?? {};
+      const field = Object.hasOwn(issues, 'multiple_computer_histories') ? 'computer'
+        : ['chatbridge_settings_unavailable', 'account_path_ambiguous', 'raw_root_undetermined', 'raw_root_not_found']
+          .some(code => Object.hasOwn(issues, code)) ? 'raw_root' : null;
+      if (!field) return;
+      new Setting(overrides).setName(field === 'computer' ? 'Файл истории ChatBridge' : 'Папка экспорта ChatBridge')
+        .setDesc(field === 'computer' ? 'При неоднозначности укажите имя нужного файла истории.'
+          : 'При неоднозначности укажите папку экспорта относительно корня подключённого хранилища.')
+        .addText(text => text.setValue(config[field]).onChange(async value => {
+          config[field] = value.trim();
+          attempts++;
+          catalog.empty();
+          status.setText('Источник изменён. Обновите список переписок.');
+          await plugin.saveData(plugin.settings);
+        }));
+    };
+    const currentVault = () => plugin.activeVaultPath();
+    const inCurrentVault = () => Boolean(config.vault && currentVault()?.toLowerCase() === config.vault.toLowerCase());
     const renderCatalog = accounts => {
+      attempts++;
       catalog.empty();
       const selected = accounts.find(item => item.account === config.account);
       if (!accounts.length) catalog.createEl('p', { text: 'В локальном каталоге нет аккаунтов ChatGPT.' });
@@ -878,6 +1007,7 @@ class JournalSettings extends PluginSettingTab {
           dropdown.onChange(async value => {
             config.account = value;
             config.project = '';
+            config.chat_ids = [];
             await plugin.saveData(plugin.settings);
             renderCatalog(accounts);
           });
@@ -886,7 +1016,8 @@ class JournalSettings extends PluginSettingTab {
       if (!selected) return;
       const issue = selected.issue ?? selected.source_issue;
       if (issue) {
-        catalog.createEl('p', { text: trialFailure({ issues: { [issue]: 1 } }) });
+        catalog.createEl('p', { text: 'Этот экспорт пока недоступен. Подробности в расширенных настройках.' });
+        showSourceError({ issues: { [issue]: 1 } });
         return;
       }
       if (!selected.projects.length) {
@@ -895,13 +1026,42 @@ class JournalSettings extends PluginSettingTab {
       }
       new Setting(catalog).setName('Разрешённый проект').addDropdown(dropdown => {
         dropdown.addOption('', 'Выберите один проект');
-        for (const item of selected.projects) {
-          dropdown.addOption(item.id, (item.name || item.id)
-            + ' (' + item.inventory_chats + ' чатов)');
+        plugin.projectNames ??= new Map();
+        for (const [index, item] of selected.projects.entries()) {
+          const name = item.name || 'Проект без названия (' + (index + 1) + ')';
+          plugin.projectNames.set(item.id, name);
+          dropdown.addOption(item.id, name + ' · ' + item.inventory_chats + ' чатов');
         }
         dropdown.setValue(config.project);
-        dropdown.onChange(async value => { config.project = value; await plugin.saveData(plugin.settings); });
+        dropdown.onChange(async value => {
+          if (config.project !== value) {
+            config.project = value;
+            config.chat_ids = [];
+            await plugin.saveData(plugin.settings);
+            renderCatalog(accounts);
+          }
+        });
       });
+      if (!config.project) return;
+      const panel = catalog.createDiv({ cls: 'ai-journal-chats' });
+      const options = { ...sourceOptions(config), list_chats: true };
+      const current = attempts;
+      panel.createEl('p', { text: 'Чтение списка чатов…' });
+      void (async () => {
+        let result;
+        try {
+          const exit = await plugin.execute('catalog-real', event => { result = event; }, options);
+          if (current !== attempts || !panel.isConnected) return;
+          if (exit || result?.type !== 'catalog' || !Array.isArray(result.chats)) throw new Error('chat catalog');
+          panel.empty();
+          this.renderChatPicker(panel, result.chats);
+        } catch {
+          if (current !== attempts || !panel.isConnected) return;
+          panel.empty();
+          panel.createEl('p', { text: 'Не удалось прочитать список чатов. Перечитайте каталог.' });
+          if (result) showSourceError(result);
+        }
+      })();
     };
 
     const readCatalog = async ({ pick = false, local = null } = {}) => {
@@ -912,72 +1072,72 @@ class JournalSettings extends PluginSettingTab {
         if (pick || local) {
           const folder = local || await pickWindowsFolder();
           if (!folder) return;
-          Object.assign(config, { vault: folder, computer: '', raw_root: '', account: '', project: '' });
+          Object.assign(config, { vault: folder, computer: '', raw_root: '', account: '', project: '', chat_ids: [] });
           await plugin.saveData(plugin.settings);
           picked = true;
           return;
         }
-        status.setText('Чтение локального каталога');
+        status.setText('Проверяем подключение ChatBridge…');
+        attempts++;
         catalog.empty();
-        const options = { ...config };
+        overrides.empty();
+        const options = sourceOptions(config);
         let result;
         const exit = await plugin.execute('catalog-real', event => { result = event; }, options);
         if (['vault', 'computer', 'raw_root'].some(key => options[key] !== config[key])) return;
         if (exit || result?.type !== 'catalog') {
-          config.project = '';
-          await plugin.saveData(plugin.settings);
-          status.setText(trialFailure(result));
+          status.setText('ChatBridge не подключён. Проверьте, что в хранилище есть локальный экспорт.');
+          showSourceError(result);
           return;
         }
         if (result.accounts.length === 1 && config.account !== result.accounts[0].account) {
           config.account = result.accounts[0].account;
           config.project = '';
+          config.chat_ids = [];
         }
         const selected = result.accounts.find(item => item.account === config.account);
-        if (selected?.issue || selected?.source_issue || !selected?.projects.some(item => item.id === config.project)) {
+        if (selected && !selected.issue && !selected.source_issue &&
+            !selected.projects.some(item => item.id === config.project)) {
           config.project = '';
+          config.chat_ids = [];
         }
         await plugin.saveData(plugin.settings);
-        status.setText('Каталог ChatBridge ' + result.version + ' прочитан. Сверьте состав и актуальность экспорта.');
+        const connected = result.accounts.some(item => !item.issue && !item.source_issue && item.projects.length);
+        status.setText(connected ? 'ChatBridge подключён · ' + (inCurrentVault()
+          ? 'текущее хранилище' : path.basename(config.vault))
+          : 'ChatBridge найден. Готовых к обработке проектов пока нет.');
+        details.setText('Версия ChatBridge: ' + result.version);
         renderCatalog(result.accounts);
       } catch {
-        status.setText(pick ? 'Не удалось открыть окно выбора папки. Укажите путь в расширенных настройках.'
+        status.setText(pick ? 'Не удалось открыть окно выбора хранилища. Попробуйте ещё раз.'
           : errors.source_check_failed);
       } finally {
         plugin.running = false;
         if (picked) this.display();
       }
     };
-    folderSetting = new Setting(actions).setName('Vault с экспортом');
-    updateFolderLabel();
-    folderSetting.addButton(button => button.setButtonText('Выбрать папку Vault')
-      .onClick(() => readCatalog({ pick: true })));
-    folderSetting.addButton(button => button.setButtonText('Перечитать каталог').onClick(() => readCatalog()));
+    const sourceSetting = new Setting(actions).setName('Источник переписок')
+      .setDesc('AI Journal читает локальный экспорт. Синхронизация выполняется в ChatBridge.');
+    sourceSetting.addButton(button => button.setButtonText('Обновить список переписок')
+      .setDisabled(!config.vault).onClick(() => readCatalog()));
 
-    advanced.createEl('h3', { text: 'Пути ChatBridge' });
-    for (const [key, label] of [['vault', 'Путь к Vault с экспортом'], ['computer', 'Файл истории компьютера'],
-      ['raw_root', 'Относительная папка исходных JSON']]) {
-      new Setting(advanced).setName(label).addText(text => text.setValue(config[key])
-        .setPlaceholder(key === 'vault' ? 'Путь к папке' : 'Определяется автоматически')
-        .onChange(async value => {
-          config[key] = value.trim();
-          if (key === 'vault') config.computer = config.raw_root = '';
-          config.account = config.project = '';
-          updateFolderLabel();
-          catalog.empty();
-          status.setText('Настройки источника изменены. Перечитайте каталог.');
-          await plugin.saveData(plugin.settings);
-        }));
-    }
+    const alternate = actions.createEl('details');
+    alternate.createEl('summary', { text: 'Подключить другое хранилище' });
+    new Setting(alternate).setDesc('Выберите корневую папку хранилища Obsidian, в котором установлен ChatBridge и сохранён экспорт переписок.')
+      .addButton(button => button.setButtonText('Выбрать хранилище').onClick(() => readCatalog({ pick: true })));
     const discover = async () => {
-      const current = plugin.activeVaultPath();
-      if (!plugin.running && current && current !== config.vault) {
+      const current = currentVault();
+      if (!config.vault) status.setText('Источник пока не выбран.');
+      if (!plugin.running && current && !inCurrentVault()) {
         try {
           const local = await plugin.discoverChatBridge(current);
-          if (local && current !== config.vault) {
-            new Setting(actions).setName('Найден локальный экспорт ChatBridge')
-              .addButton(button => button.setButtonText('Использовать текущий Vault')
-                .onClick(() => readCatalog({ local: current })));
+          if (local && !inCurrentVault() && actions.isConnected) {
+            if (!config.vault) status.setText('ChatBridge найден в текущем хранилище. Подключите его для выбора чатов.');
+            const target = config.vault ? new Setting(alternate).setName('ChatBridge найден в текущем хранилище') : sourceSetting;
+            target.addButton(button => {
+              button.setButtonText('Подключить текущее хранилище').onClick(() => readCatalog({ local: current }));
+              if (!config.vault) button.setCta();
+            });
           }
         } catch { /* Manual selection remains available. */ }
       }
@@ -987,26 +1147,85 @@ class JournalSettings extends PluginSettingTab {
   }
 
 
+  renderChatPicker(panel, rows) {
+    const { plugin } = this;
+    const config = plugin.settings.real;
+    const chats = rows.filter(row => row && typeof row.id === 'string' && chatIdPattern.test(row.id))
+      .map(({ id, title }, index) => ({ id, title: (typeof title === 'string' && title) || 'Чат без названия (' + (index + 1) + ')' }));
+    const available = new Set(chats.map(chat => chat.id));
+    const status = panel.createEl('p', { attr: { 'aria-live': 'polite' } });
+    new Setting(panel).setName('Какие чаты обрабатывать').addDropdown(dropdown => {
+      dropdown.addOption('selected', 'Отдельные чаты').addOption('all', 'Весь проект')
+        .setValue(config.chat_ids === null ? 'all' : 'selected').onChange(async mode => {
+          config.chat_ids = mode === 'all' ? null : [];
+          refresh();
+          await plugin.saveData(plugin.settings);
+        });
+    });
+    const picker = panel.createDiv();
+    const search = picker.createEl('input', {
+      attr: { type: 'search', 'aria-label': 'Поиск по названию чата', placeholder: 'Поиск по названию чата' },
+    });
+    const list = picker.createDiv({ cls: 'ai-journal-chat-list' });
+    const refreshCount = ids => {
+      status.setText(ids === null ? 'Выбран весь проект · ' + chats.length + ' чатов'
+        : 'Выбрано чатов: ' + ids.filter(id => available.has(id)).length + ' из ' + chats.length
+          + (ids.some(id => !available.has(id)) ? '. Некоторые сохранённые чаты недоступны. Проверьте выбор.' : ''));
+      picker.hidden = ids === null;
+      if (ids !== null) {
+        for (const checkbox of list.querySelectorAll('input[type="checkbox"]')) {
+          checkbox.disabled = !checkbox.checked && ids.length >= maxSelectedChats;
+        }
+      }
+    };
+    const refresh = () => {
+      const ids = selectedChatIds(config.chat_ids);
+      list.empty();
+      refreshCount(ids);
+      if (ids === null) return;
+      const query = search.value.trim().toLocaleLowerCase('ru');
+      const selected = new Set(ids);
+      for (const id of [...selected]) {
+        if (available.has(id)) continue;
+        const button = list.createEl('button', { text: 'Снять выбор недоступного чата', attr: { type: 'button' } });
+        button.addEventListener('click', async () => {
+          config.chat_ids = config.chat_ids.filter(value => value !== id);
+          refresh();
+          await plugin.saveData(plugin.settings);
+        });
+      }
+      for (const chat of chats) {
+        if (!chat.title.toLocaleLowerCase('ru').includes(query)) continue;
+        const line = list.createEl('label');
+        const checkbox = line.createEl('input', { attr: { type: 'checkbox' } });
+        checkbox.checked = selected.has(chat.id);
+        checkbox.disabled = !checkbox.checked && selected.size >= maxSelectedChats;
+        line.createEl('span', { text: chat.title });
+        checkbox.addEventListener('change', async () => {
+          if (config.chat_ids === null) return;
+          const current = new Set(config.chat_ids);
+          if (checkbox.checked && current.size < maxSelectedChats) current.add(chat.id);
+          else if (!checkbox.checked) current.delete(chat.id);
+          config.chat_ids = [...current];
+          checkbox.checked = current.has(chat.id);
+          refreshCount(config.chat_ids);
+          await plugin.saveData(plugin.settings);
+        });
+      }
+      if (!list.childElementCount) list.createEl('p', { text: query ? 'Чаты не найдены.' : 'Доступных чатов нет.' });
+    };
+    search.addEventListener('input', refresh);
+    refresh();
+  }
+
   display() {
     const { containerEl, plugin } = this;
     containerEl.empty();
-    const main = containerEl.createDiv();
-    const advanced = containerEl.createEl('details');
+    const main = containerEl.createDiv({ cls: 'ai-journal-ui ai-journal-settings' });
+    const advanced = containerEl.createEl('details', { cls: 'ai-journal-ui' });
     advanced.createEl('summary', { text: 'Расширенные настройки' });
-    for (const [key, label, hint] of [
-      ['root', 'Каталог проекта AI Journal', 'Содержит ai_journal и obsidian/worker.mjs'],
-      ['node', 'Путь к node.exe', 'Node с поддержкой --use-env-proxy'],
-      ['python', 'Путь к python.exe', 'Python 3.13 или новее'],
-    ]) {
-      new Setting(advanced).setName(label).setDesc(hint)
-        .addText(text => text.setValue(plugin.settings[key]).onChange(async value => {
-          plugin.settings[key] = value.trim();
-          plugin.runtimeCheck = null;
-          await plugin.saveData(plugin.settings);
-        }));
-    }
     const dependencies = main.createEl('p', { attr: { 'aria-live': 'polite' } });
-    const installation = main.createEl('details');
+    const installation = main.createEl('details', { attr: { hidden: '' } });
     installation.createEl('summary', { text: 'Установить Python или Node.js' });
     installation.createEl('p', { text: 'Выберите нужную команду в PowerShell. Затем перезапустите Obsidian.' });
     installation.createEl('pre', { text: 'winget install --exact --id Python.Python.3.13' });
@@ -1015,7 +1234,7 @@ class JournalSettings extends PluginSettingTab {
       dependencies.setText('Проверка Python, Node.js и комплекта AI Journal…');
       try {
         await plugin.runtime(recheck);
-        dependencies.setText('AI Journal готов к входу.');
+        dependencies.setText('Зависимости готовы.');
         installation.hidden = true;
       } catch (error) {
         dependencies.setText(launchErrors[error.code] ?? 'Не удалось проверить зависимости.');
@@ -1027,8 +1246,17 @@ class JournalSettings extends PluginSettingTab {
       .addButton(button => button.setButtonText('Проверить снова').onClick(() => refreshDependencies(true)));
     void refreshDependencies();
     const status = main.createEl('p', { attr: { 'aria-live': 'polite' } });
+    const authDetails = advanced.createEl('p', { attr: { 'aria-live': 'polite' } });
+    let authAction = false;
+    status.setText('Проверка подключения ChatGPT…');
+    void plugin.execute('status', event => {
+      if (!status.isConnected || authAction) return;
+      if (event.type === 'auth') status.setText(event.connected ? 'ChatGPT подключён' : 'ChatGPT не подключён');
+      else status.setText('Не удалось проверить подключение ChatGPT.');
+    }).catch(() => { if (status.isConnected && !authAction) status.setText('Не удалось проверить подключение ChatGPT.'); });
     const perform = async action => {
       if (plugin.running) return;
+      authAction = true;
       plugin.running = true;
       try {
         status.setText(action === 'login' ? 'Подготовка входа через ChatGPT' : 'Проверка');
@@ -1039,16 +1267,19 @@ class JournalSettings extends PluginSettingTab {
           } else evidence = event;
         });
         if (exit || evidence?.type === 'failure') {
-          status.setText(action === 'login' ? loginMessage(evidence) : (errors[evidence?.code] ?? errors.request_failed));
+          status.setText(action === 'login' ? 'Вход не завершён. Подробности в расширенных настройках.'
+            : (errors[evidence?.code] ?? errors.request_failed));
+          if (action === 'login') authDetails.setText(loginMessage(evidence));
         } else if (action === 'check') {
-          status.setText('Python, OpenAI SDK и DPAPI доступны');
+          authDetails.setText('Python, OpenAI SDK и DPAPI доступны');
         } else if (evidence?.remoteRevoked === false) {
           status.setText('Локальный сеанс завершён. Удалённый отзыв не подтверждён.');
         } else {
           status.setText(evidence?.connected ? 'ChatGPT подключён' : 'ChatGPT не подключён');
         }
       } catch (error) {
-        status.setText(action === 'login' ? loginMessage({ code: error.code }) : errors.request_failed);
+        status.setText(action === 'login' ? 'Вход не завершён. Подробности в расширенных настройках.' : errors.request_failed);
+        if (action === 'login') authDetails.setText(loginMessage({ code: error.code }));
       } finally {
         plugin.running = false;
       }
@@ -1058,12 +1289,18 @@ class JournalSettings extends PluginSettingTab {
     new Setting(main).setName('Аккаунт ChatGPT')
       .addButton(button => button.setButtonText('Статус').onClick(() => perform('status')))
       .addButton(button => button.setButtonText('Войти через ChatGPT').onClick(() => perform('login')))
-      .addButton(button => button.setButtonText('Выйти').onClick(() => perform('logout')))
-      .addButton(button => button.setButtonText('Лимиты и кредиты ChatGPT').onClick(() => shell.openExternal('https://chatgpt.com/settings/usage')));
+      .addButton(button => button.setButtonText('Выйти').onClick(() => perform('logout')));
+    const usageUrl = 'https://chatgpt.com/settings/usage';
+    const usageLink = main.createEl('a', { text: 'Лимиты и кредиты ChatGPT', attr: { href: usageUrl } });
+    usageLink.addEventListener('click', event => {
+      event.preventDefault();
+      void shell.openExternal(usageUrl);
+    });
     new Setting(advanced).setName('Испытательные режимы')
       .addButton(button => button.setButtonText('Открыть испытания').onClick(() => new JournalWindow(plugin, true).open()));
     if (plugin.isTestVault(true) || plugin.hostVault()) {
-      this.displayReal(status, advanced);
+      const sourceStatus = main.createEl('p', { attr: { 'aria-live': 'polite' } });
+      this.displayReal(sourceStatus, advanced);
       return;
     }
     advanced.createEl('h3', { text: 'Разрешённые синтетические проекты' });
@@ -1077,39 +1314,46 @@ class JournalSettings extends PluginSettingTab {
           await plugin.saveData(plugin.settings);
         }));
     }
-    main.createEl('p', { text: 'Импорт пользовательских переписок заблокирован до отдельной приёмки.' });
+    main.createEl('p', { text: 'Для локального экспорта откройте основной Vault. Здесь доступны синтетические испытания.' });
   }
 }
 
 module.exports = class AIJournalPlugin extends Plugin {
   async onload() {
     const saved = await this.loadData();
-    this.settings = { ...defaultSettings, ...saved };
-    for (const key of ['root', 'node', 'python']) {
-      if (typeof this.settings[key] !== 'string') this.settings[key] = '';
-    }
-    this.settings.selected = Array.isArray(this.settings.selected)
-      ? [...new Set(this.settings.selected.filter(key => Object.hasOwn(projects, key)))] : [];
+    this.settings = { ...defaultSettings };
+    this.settings.selected = Array.isArray(saved?.selected)
+      ? [...new Set(saved.selected.filter(key => Object.hasOwn(projects, key)))] : [];
     this.settings.real = Object.fromEntries(Object.entries(realDefaults).map(([key, fallback]) =>
       [key, typeof saved?.real?.[key] === 'string' ? saved.real[key] : fallback]));
+    this.settings.real.chat_ids = selectedChatIds(saved?.real?.chat_ids);
+    this.settings.lastResultRuns = rememberedRuns(saved?.lastResultRuns);
     this.running = false;
     void this.runtime().catch(() => {});
     this.addSettingTab(new JournalSettings(this.app, this));
     const button = this.addStatusBarItem().createEl('button', { text: 'AI Journal · Обновить знания',
       attr: { type: 'button', 'aria-label': 'Открыть окно обновления AI Journal' } });
     this.registerDomEvent(button, 'click', () => new JournalWindow(this).open());
+    this.addCommand({ id: 'open-last-result', name: 'Открыть последний результат',
+      callback: () => new JournalWindow(this, false, true).open() });
+  }
+
+  async rememberLastResult(runIds) {
+    const ids = rememberedRuns([...runIds]);
+    if (!ids.length) return;
+    this.settings.lastResultRuns = ids;
+    await this.saveData(this.settings);
   }
 
   async resolveRuntime() {
     const vault = realpathSync.native(this.app.vault.adapter.getBasePath());
     const installed = path.join(vault, this.app.vault.configDir || '.obsidian', 'plugins', 'ai-journal', 'bundle');
-    const root = runtimeFiles(installed) ? installed : this.settings.root;
-    if (!runtimeFiles(root)) throw launchError('bundle_unavailable');
+    if (!runtimeFiles(installed)) throw launchError('bundle_unavailable');
     const [node, python] = await Promise.all([
-      compatibleRuntime('node', this.settings.node, vault, root, process.env),
-      compatibleRuntime('python', this.settings.python, vault, root, process.env),
+      compatibleRuntime('node', vault, installed, process.env),
+      compatibleRuntime('python', vault, installed, process.env),
     ]);
-    return { root, node, python };
+    return { root: installed, node, python };
   }
 
   runtime(recheck = false) {
@@ -1128,7 +1372,8 @@ module.exports = class AIJournalPlugin extends Plugin {
       const run = action === 'run-offline' || action === 'run-cloud';
       const series = action === 'run-real-series';
       const one = ['run-real-one', 'run-real-one-128'].includes(action);
-      const frameLimit = one ? 256 * 1024 : 64 * 1024;
+      const chatCatalog = action === 'catalog-real' && input?.list_chats === true;
+      const frameLimit = one || chatCatalog ? 512 * 1024 : 64 * 1024;
       const env = Object.fromEntries(['SystemRoot', 'PATH', 'LOCALAPPDATA', 'TEMP', 'TMP']
         .filter(key => Object.hasOwn(process.env, key)).map(key => [key, process.env[key]]));
       const route = ['login', 'logout', 'run-cloud', 'run-real', 'run-real-one', 'run-real-one-128', 'run-real-series'].includes(action) ? networkEnv(process.env) : null;
@@ -1172,7 +1417,8 @@ module.exports = class AIJournalPlugin extends Plugin {
             let event;
             try { event = JSON.parse(line); } catch { throw launchError('worker_invalid_event'); }
             if (!event || typeof event.type !== 'string') throw launchError('worker_invalid_event');
-            const limit = event.type === 'consent' && event.preview ? frameLimit : 64 * 1024;
+            const limit = (event.type === 'consent' && event.preview || chatCatalog && event.type === 'catalog')
+              ? frameLimit : 64 * 1024;
             if (Buffer.byteLength(line) > limit) throw launchError('worker_event_too_large');
             if (series) watchdog(event.type === 'series_paused' ? 1_920_000 : 660_000);
             if (action === 'login' && route && event.type === 'failure') event.proxy = route.proxy;
@@ -1201,6 +1447,22 @@ module.exports = class AIJournalPlugin extends Plugin {
   hostVault() {
     const current = this.activeVaultPath();
     return current && !this.isTestVault(true) && !this.isTestVault(false) ? current : null;
+  }
+
+  async ensureProjectName() {
+    const options = sourceOptions(this.settings.real);
+    if (!options.project || !options.vault || this.projectNames?.has(options.project) || this.running) return;
+    let catalog;
+    try {
+      const code = await this.execute('catalog-real', event => { catalog = event; }, options);
+      if (code || catalog?.type !== 'catalog' || this.settings.real.vault !== options.vault
+          || this.settings.real.project !== options.project) return;
+      const name = catalog.accounts.find(account => account.account === options.account
+        && !account.issue && !account.source_issue)?.projects.find(project => project.id === options.project)?.name;
+      if (!name) return;
+      this.projectNames ??= new Map();
+      this.projectNames.set(options.project, name);
+    } catch { /* The actual update reports source failures. */ }
   }
 
   async discoverChatBridge(vault) {
@@ -1249,6 +1511,31 @@ module.exports = class AIJournalPlugin extends Plugin {
       if (wait && attempt < 20) await new Promise(resolve => setTimeout(resolve, 100));
     }
     return null;
+  }
+
+  isJournalNotePath(relative) {
+    if (typeof relative !== 'string' || relative.includes('\\') || !relative.endsWith('.md')) return false;
+    const parts = relative.split('/');
+    return parts.length >= 3 && ['Проекты', 'Личные знания', 'Требует внимания'].includes(parts[0])
+      && parts.every(part => part && part !== '.' && part !== '..' && !/[:\x00-\x1f]/.test(part));
+  }
+
+  async openJournalNote(relative) {
+    if (!this.isJournalNotePath(relative)) return false;
+    try {
+      const target = this.homeTarget(true);
+      if (!target) return false;
+      const vaultPath = (this.hostVault() ? 'AI Journal/' : '') + relative;
+      const expected = path.join(target.vault, vaultPath);
+      if (realpathSync.native(expected) !== expected) return false;
+      const file = this.app.vault.getFileByPath(vaultPath);
+      if (file) {
+        await this.app.workspace.getLeaf(false).openFile(file);
+        return true;
+      }
+    } catch { /* Obsidian may not have indexed a just-published note. */ }
+    new Notice('Заметка пока недоступна. Её можно открыть из дневника.');
+    return false;
   }
 
   async openDiary(day) {

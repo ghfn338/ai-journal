@@ -16,6 +16,7 @@ def summarize(root, run_ids, host_vault=None):
     runtime, canonical = branch / "runtime", branch / "canonical"
     groups = {key: {"count": 0, "titles": []} for key in ("created", "revised", "attention")}
     days = set()
+    visible = {key: [] for key in groups}
     with state.locked_state(runtime):
         if (runtime / "pending.json").exists():
             raise ValueError("Pending transaction")
@@ -27,6 +28,8 @@ def summarize(root, run_ids, host_vault=None):
             item["count"] += 1
             if title not in item["titles"] and len(item["titles"]) < 6:
                 item["titles"].append(title[:120])
+            if key not in visible[group] and len(visible[group]) < 6:
+                visible[group].append(key)
 
         for run in dict.fromkeys(run_ids):
             receipt = runtime / "receipts" / (source._digest(run.encode("ascii")) + ".json")
@@ -51,6 +54,14 @@ def summarize(root, run_ids, host_vault=None):
                         add("attention", key)
         try:
             published = bool(days and presentation.verified_home(runtime, canonical, output))
+            if published:
+                labels, _ = presentation._project_labels(runtime)
+                renderer = presentation._Pages(runtime, canonical, view, labels)
+                for group, keys in visible.items():
+                    groups[group]["links"] = [
+                        {"title": renderer.topics[key]["title"], "path": renderer.notes[key].as_posix()}
+                        for key in keys
+                    ]
         except (OSError, ValueError, KeyError, TypeError):
             published = False
     return {"type": "committed_summary", "groups": groups, "days": sorted(days, reverse=True)[:7],

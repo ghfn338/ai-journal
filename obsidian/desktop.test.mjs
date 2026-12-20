@@ -206,7 +206,7 @@ test('automatic discovery skips unsupported versions and accepts a compatible PA
   await assert.rejects(plugin.runtime(true), { code: 'python_unavailable' });
   available.set('C:\\Backup\\python.exe', '3.14.1');
   plugin.settings.python = 'C:\\Backup\\python.exe';
-  assert.equal((await plugin.runtime(true)).python, plugin.settings.python);
+  await assert.rejects(plugin.runtime(true), { code: 'python_unavailable' });
 });
 
 test('a freshly installed ZIP runs the local dependency check without manual paths', async () => {
@@ -506,48 +506,57 @@ test('series gates pause, resume, stop and provider quota after one scoped confi
 });
 
 test('series window shows committed progress and sums reported token usage', async () => {
-  let dialog;
-  const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
-    Plugin: class {}, PluginSettingTab: class {}, Setting: class {},
-    Modal: class { constructor(app) { this.app = app; } open() { dialog = this; } close() {} },
-  } : {} };
-  runInNewContext(pluginCode + '\nObject.assign(globalThis, { JournalWindow });', ctx);
-  const node = () => ({ setText(text) { this.text = text; } });
-  const control = { setButtonText() { return this; }, setDisabled() { return this; } };
-  const entries = [];
-  const commands = [];
-  const plugin = { app: {}, settings: { real: { project: 'approved-project', account: 'trial' } }, isTestVault: () => true,
-    matchesHome: () => true, findHome: async () => true,
-    execute: async (action, emit, input) => {
-      assert.equal(action, 'run-real-series');
-      assert.equal(input.request_limit, 2);
-      emit({ type: 'consent', id: 'one-approval', project_name: 'Стенд', round_requests: 2, planned_requests: 5 },
-        command => commands.push(command));
-      dialog.finish(true);
-      emit({ type: 'usage', usage: { input: 17, output: 4, total: 21 } });
-      emit({ type: 'batch_progress', completed: 1, remaining: 4 });
-      emit({ type: 'series_paused' });
-      window.togglePause();
-      emit({ type: 'series_resumed' });
-      emit({ type: 'usage', usage: { input: 9, output: 4, total: 13 } });
-      emit({ type: 'batch_progress', completed: 2, remaining: 3 });
-      emit({ type: 'result', changed: true, committed_batches: 2, remaining_batches: 3, home: 'ai-journal' });
-      return 0;
-    } };
-  const window = new ctx.JournalWindow(plugin);
-  Object.assign(window, { project: node(), counts: node(), stage: node(), status: node(), tokens: node(), meter: {},
-    controls: { settingEl: {} }, pauseButton: control,
-    progress: { empty() {}, createEl: (_, { text }) => entries.push(text) } });
-  await window.run('run-real-series', 2);
-  assert.equal(window.project.text, 'Стенд');
-  assert.equal(window.meter.value, 2);
-  assert.equal(window.meter.max, 2);
-  assert.match(window.counts.text, /2 из 2.*Осталось запросов по проекту: 3/u);
-  assert.match(window.tokens.text, /вход: 26 · выход: 8$/u);
-  assert.match(window.status.text, /Выполнен выбранный объём/u);
-  assert.equal(commands[1].id, 'one-approval');
-  assert.equal(commands[1].command, 'resume');
-  assert.equal(commands.length, 2);
+  for (const scope of [null, ['11111111-1111-4111-8111-111111111111']]) {
+    let dialog;
+    const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
+      Plugin: class {}, PluginSettingTab: class {}, Setting: class {},
+      Modal: class { constructor(app) { this.app = app; } open() { dialog = this; } close() {} },
+    } : {} };
+    runInNewContext(pluginCode + '\nObject.assign(globalThis, { JournalWindow });', ctx);
+    const node = () => ({ setText(text) { this.text = text; } });
+    const control = { setButtonText() { return this; }, setDisabled() { return this; } };
+    const entries = [];
+    const commands = [];
+    const plugin = { app: {}, settings: { real: { project: 'approved-project', account: 'trial', chat_ids: scope } }, isTestVault: () => true,
+      matchesHome: () => true, findHome: async () => true,
+      execute: async (action, emit, input) => {
+        assert.equal(action, 'run-real-series');
+        assert.equal(input.request_limit, 2);
+        emit({ type: 'consent', id: 'one-approval', project_name: 'Стенд', round_requests: 2, planned_requests: 5 },
+          command => commands.push(command));
+        dialog.finish(true);
+        emit({ type: 'usage', usage: { input: 17, output: 4, total: 21 } });
+        emit({ type: 'batch_progress', completed: 1, remaining: 4 });
+        emit({ type: 'series_paused' });
+        assert.equal(window.seriesState, 'paused');
+        window.togglePause();
+        assert.equal(window.seriesState, 'resuming');
+        window.togglePause();
+        emit({ type: 'series_resumed' });
+        assert.equal(window.seriesState, 'running');
+        emit({ type: 'usage', usage: { input: 9, output: 4, total: 13 } });
+        emit({ type: 'batch_progress', completed: 2, remaining: 3 });
+        emit({ type: 'result', changed: true, committed_batches: 2, remaining_batches: 3, home: 'ai-journal' });
+        return 0;
+      } };
+    const window = new ctx.JournalWindow(plugin);
+    Object.assign(window, { project: node(), counts: node(), estimate: node(), stage: node(), status: node(), tokens: node(), meter: {},
+      controls: { settingEl: {} }, pauseButton: control,
+      progress: { empty() {}, createEl: (_, { text }) => entries.push(text) } });
+    await window.run('run-real-series', 2);
+    assert.equal(window.project.text, 'Стенд');
+    assert.equal(window.meter.value, 2);
+    assert.equal(window.meter.max, 2);
+    assert.match(window.counts.text, /2 из 2/u);
+    assert.match(window.estimate.text, scope === null ? /Оценка оставшихся запросов по проекту: 3/u
+      : /Оценка оставшихся запросов для выбранных переписок: 3/u);
+    assert.equal(window.seriesState, 'idle');
+    assert.match(window.tokens.text, /вход: 26 · выход: 8$/u);
+    assert.match(window.status.text, /Выполнен выбранный объём/u);
+    assert.equal(commands[1].id, 'one-approval');
+    assert.equal(commands[1].command, 'resume');
+    assert.equal(commands.length, 2);
+  }
 });
 
 test('Desktop SDK accepts 128 KiB and rejects one extra byte', async () => {
@@ -709,7 +718,13 @@ test('one-request preview rejects a changed payload and permits exactly one matc
         return fakeChild;
       } }, {});
     assert.equal(consent.round_requests, 1);
-    assert.equal(consent.preview.sources[0].messages[0].content, passwordLikeMarker);
+    const request = JSON.parse(consent.preview.request);
+    assert.equal(Buffer.byteLength(consent.preview.request), consent.preview.size);
+    assert.deepEqual(request.tools, []);
+    assert.equal(request.instructions, proposal.instructions);
+    assert.deepEqual(request.text.format.schema, proposal.schema);
+    assert.equal(request.input[0].content, 'DATA JSON\n' + proposal.context);
+    assert.equal(JSON.parse(request.input[0].content.slice(10)).snapshots[0].messages[0].content, passwordLikeMarker);
     assert.equal(calls, decision === 'matched' ? 1 : 0);
     if (decision === 'changed') assert.equal(events.at(-1).code, 'preview_changed');
   }
@@ -889,3 +904,173 @@ test('Obsidian shows a specific validation failure and safe positions', () => {
     validation: { operation: 1, reason: 'version_mismatch' } }), /Версия записи не совпадает/u);
 });
 
+
+test('published note navigation accepts managed paths and rejects path traversal', async () => {
+  const host = 'C:/Vault';
+  const note = 'Проекты/Стенд/Испытания/Порог.md';
+  const { plugin } = pluginFixture({}, {}, { realpath: value => value });
+  const opened = [];
+  plugin.app = {
+    vault: { adapter: { getBasePath: () => host }, getFileByPath: value => ({ path: value }) },
+    workspace: { getLeaf: () => ({ openFile: file => opened.push(file.path) }) },
+  };
+  assert.equal(await plugin.openJournalNote(note), true);
+  assert.equal(await plugin.openJournalNote('Проекты/../private.md'), false);
+  assert.equal(await plugin.openJournalNote('Other/Project/note.md'), false);
+  assert.deepEqual(opened, ['AI Journal/' + note]);
+});
+
+test('chat picker searches names without changing selection and requires explicit whole-project mode', async () => {
+  let changeScope;
+  const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
+    Plugin: class {}, Modal: class {}, PluginSettingTab: class {},
+    Setting: class {
+      setName() { return this; }
+      addDropdown(fn) {
+        const dropdown = { addOption: () => dropdown, setValue: () => dropdown, onChange: fn => { changeScope = fn; } };
+        fn(dropdown);
+      }
+    },
+  } : {} };
+  runInNewContext(pluginCode + '\nObject.assign(globalThis, { JournalSettings, selectedChatIds });', ctx);
+  const el = (tag, options = {}) => {
+    const children = [];
+    return {
+      tag, options, children, value: '', handlers: {},
+      createEl(tag, options) { const child = el(tag, options); children.push(child); return child; },
+      createDiv() { return this.createEl('div'); },
+      get childElementCount() { return children.length; },
+      querySelectorAll(selector) {
+        assert.equal(selector, 'input[type="checkbox"]');
+        return children.flatMap(child => child.children).filter(child => child.options.attr?.type === 'checkbox');
+      },
+      empty() { children.length = 0; }, setText(value) { this.text = value; },
+      addEventListener(name, fn) { this.handlers[name] = fn; },
+    };
+  };
+  const real = { chat_ids: [] };
+  let saves = 0;
+  const plugin = { settings: { real }, saveData() { saves++; } };
+  const settings = new ctx.JournalSettings({}, plugin);
+  const panel = el('div');
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  settings.renderChatPicker(panel, [{ id: a, title: 'Датчики' }, { id: b, title: 'Насос' }]);
+  const [count, picker] = panel.children;
+  const [search, list] = picker.children;
+  assert.match(count.text, /0 из 2/);
+  assert.equal(saves, 0);
+  const tick = async checkbox => { checkbox.checked = true; await checkbox.handlers.change(); };
+  await tick(list.children[0].children[0]);
+  search.value = 'насос';
+  search.handlers.input();
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].children[1].options.text, 'Насос');
+  assert.deepEqual([...real.chat_ids], [a]);
+  await tick(list.children[0].children[0]);
+  assert.deepEqual([...real.chat_ids], [a, b]);
+  assert.match(count.text, /2 из 2/);
+  await changeScope('all');
+  assert.equal(real.chat_ids, null);
+  assert.equal(picker.hidden, true);
+  await changeScope('selected');
+  assert.deepEqual([...real.chat_ids], []);
+  assert.deepEqual([...ctx.selectedChatIds(undefined)], []);
+  assert.deepEqual([...ctx.selectedChatIds([a, a])], []);
+});
+
+
+test('preview labels a selected scope and sends nothing when the dialog is cancelled', () => {
+  const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
+    Plugin: class {}, PluginSettingTab: class {},
+    Modal: class { setTitle() {} close() { this.onClose(); } },
+    Setting: class {
+      setName() { return this; }
+      addToggle(fn) { fn({ onChange(callback) { updateApproval = callback; } }); return this; }
+      addButton(fn) {
+        const button = { setButtonText(value) { this.text = value; return this; },
+          setWarning() { return this; }, setDisabled(value) { this.disabled = value; return this; },
+          onClick(handler) { this.handler = handler; return this; } };
+        fn(button); buttons.set(button.text, button); return this;
+      }
+    },
+  } : {} };
+  const buttons = new Map();
+  let updateApproval;
+  runInNewContext(pluginCode + '\nObject.assign(globalThis, { TrialConsent });', ctx);
+  const texts = [];
+  const replies = [];
+  const toggle = { open: false, createEl() {}, addEventListener(_, callback) { this.callback = callback; } };
+  const window = new ctx.TrialConsent({}, { id: 'trial', chat_scope: 'selected', round_requests: 1,
+    planned_requests: 5, approx_round_tokens: 10, approx_input_tokens: 50, preview: {} }, value => replies.push(value));
+  window.contentEl = { addClass() {}, empty() {}, createEl(tag, options) {
+    if (tag === 'details') return toggle;
+    texts.push(options.text);
+  } };
+  window.renderPreview = () => {};
+  window.onOpen();
+  assert.ok(texts.some(text => text.includes('Оценка для выбранных переписок: 5')));
+  assert.ok(texts.some(text => text.includes('один реальный запрос') && text.includes('сохранятся после проверки')));
+  const send = buttons.get('Отправить в ChatGPT');
+  assert.equal(send.disabled, true);
+  updateApproval(true);
+  send.handler();
+  assert.equal(replies.length, 0);
+  toggle.open = true;
+  toggle.callback();
+  assert.equal(send.disabled, false);
+  buttons.get('Отмена').handler();
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].approved, false);
+});
+
+test('last committed result is restored locally after opening a new result window', async () => {
+  const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
+    Plugin: class {}, PluginSettingTab: class {}, Modal: class { setTitle(title) { this.title = title; } },
+  } : {} };
+  runInNewContext(pluginCode + '\nObject.assign(globalThis, { JournalWindow });', ctx);
+  const first = new ctx.module.exports();
+  first.settings = {};
+  let saved;
+  first.saveData = async settings => { saved = JSON.parse(JSON.stringify(settings)); };
+  const valid = 'a'.repeat(32);
+  await first.rememberLastResult(new Set([valid, 'invalid']));
+  await first.rememberLastResult(new Set());
+  assert.deepEqual(saved.lastResultRuns, [valid]);
+  const reopened = new ctx.module.exports();
+  reopened.settings = saved;
+  reopened.hostVault = () => 'C:/Synthetic';
+  const rendered = [];
+  let opened;
+  reopened.openDiary = async day => { opened = day; return true; };
+  const calls = [];
+  reopened.execute = async (action, handler, input) => {
+    calls.push(action);
+    assert.deepEqual(JSON.parse(JSON.stringify(input)), { host_vault: 'C:/Synthetic', run_ids: [valid] });
+    handler({ type: 'committed_summary', published: true, days: ['2026-12-20'],
+      groups: { created: { count: 2, titles: ['Стенд'] }, revised: { count: 1, titles: ['Порог'] },
+        attention: { count: 1, titles: ['Датчик'] } } });
+    return 0;
+  };
+  const window = new ctx.JournalWindow(reopened, false, true);
+  let click;
+  window.contentEl = { addClass() {}, createDiv() {
+    return { createEl(tag, { text }) {
+      rendered.push(text);
+      return { addEventListener(type, fn) { if (type === 'click') click = fn; } };
+    } };
+  } };
+  window.close = () => {};
+  const original = window.showCommittedSummary.bind(window);
+  let completed;
+  window.showCommittedSummary = ids => { completed = original(ids); return completed; };
+  window.onOpen();
+  assert.ok(completed);
+  await completed;
+  assert.deepEqual(calls, ['summarize-real']);
+  assert.ok(rendered.includes('Новые знания · 2 — Стенд'));
+  assert.ok(rendered.includes('Обновления · 1 — Порог'));
+  assert.ok(rendered.includes('Требуют внимания · 1 — Датчик'));
+  await click();
+  assert.equal(opened, '2026-12-20');
+});

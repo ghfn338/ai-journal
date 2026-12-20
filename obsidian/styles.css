@@ -1,0 +1,79 @@
+.ai-journal-ui {
+  --journal-border: var(--background-modifier-border);
+  color: var(--text-normal);
+}
+
+.ai-journal-ui h3,
+.ai-journal-ui h4,
+.ai-journal-ui h5,
+.ai-journal-ui p {
+  margin-block: 0.45em;
+}
+
+.ai-journal-ui details {
+  margin-block: var(--size-4-2);
+}
+
+.ai-journal-ui summary {
+  cursor: pointer;
+  color: var(--text-accent);
+}
+
+.ai-journal-ui :focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.ai-journal-ui progress {
+  width: 100%;
+  accent-color: var(--interactive-accent);
+}
+
+.ai-journal-preview {
+  max-height: 48vh;
+  overflow: auto;
+  padding-inline: var(--size-4-2);
+}
+
+.ai-journal-chat {
+  border-inline-start: 2px solid var(--journal-border);
+  padding-inline-start: var(--size-4-3);
+  margin-block: var(--size-4-3);
+}
+
+.ai-journal-preview .ai-journal-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-journal-caption {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ai-journal-summary {
+  margin-block: var(--size-4-2);
+}
+
+.ai-journal-summary a {
+  text-decoration: underline;
+  color: var(--link-color);
+}
+
+.ai-journal-chats input[type="search"] {
+  width: 100%;
+}
+
+.ai-journal-chat-list {
+  max-height: 18rem;
+  overflow: auto;
+  padding: var(--size-4-2);
+}
+
+.ai-journal-chat-list label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  padding-block: var(--size-4-1);
+  overflow-wrap: anywhere;
+}

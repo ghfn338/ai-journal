@@ -15,15 +15,9 @@ function preview(proposal, requestLimitBytes) {
   check(typeof proposal?.instructions === 'string' && typeof proposal.context === 'string' && proposal.schema,
     'Missing preview payload');
   const input = [{ role: 'user', content: 'DATA JSON\n' + proposal.context }];
-  const size = Buffer.byteLength(JSON.stringify(sdkRequest(model, input, proposal)));
-  if (size > requestLimitBytes) return null;
-  const data = JSON.parse(proposal.context);
-  return { size, sources: data.snapshots.map(snapshot => ({
-    source_id: snapshot.source_id, snapshot_id: snapshot.snapshot_id, messages: snapshot.messages.map(({ author, locator, content }) =>
-      ({ author, locator, content })),
-  })), tail: data.previous_chat_context, earlier_text_outside_tail: data.earlier_text_outside_tail,
-  image_parts: data.unavailable_chat_image_parts,
-  knowledge: data.knowledge.map(({ title, content, version }) => ({ title, content, version })) };
+  const request = JSON.stringify(sdkRequest(model, input, proposal));
+  const size = Buffer.byteLength(request);
+  return size <= requestLimitBytes ? { size, request } : null;
 }
 
 function modelFailure(error) {
@@ -137,7 +131,7 @@ class SeriesControl {
 }
 
 export async function realTrial({ python, root, catalog, inspectRun = false, previewOne = false, series = false, requestLimit = null, repository, env, frames, control,
-  emit, sendRequest, spawnWorker = spawn }, options) {
+  emit, sendRequest, decoratePreview, spawnWorker = spawn }, options) {
   check(!series || (!catalog && !inspectRun && !previewOne
     && (requestLimit === null || Number.isSafeInteger(requestLimit) && requestLimit > 0)), 'Invalid series limit');
   const requestLimitBytes = desktopRequestLimit;
@@ -187,10 +181,15 @@ export async function realTrial({ python, root, catalog, inspectRun = false, pre
             continue;
           }
           reviewed = fingerprint(event.preview);
+          if (decoratePreview) {
+            const { snapshots } = JSON.parse(event.preview.context);
+            sources.labels = await decoratePreview(options, snapshots.map(({ source_id, snapshot_id }) =>
+              [source_id, snapshot_id]));
+          }
         }
         const id = randomUUID();
         emit({ type: 'consent', id, model, project: options.project,
-          project_name: event.project_name,
+          project_name: event.project_name, chat_scope: Array.isArray(options.chat_ids) ? 'selected' : 'all',
           verified_chats: event.verified_chats, changed_chats: event.changed_chats,
           export_bytes: event.export_bytes, planned_requests: event.planned_requests,
           round_requests: event.round_requests, approx_input_tokens: event.approx_input_tokens, series,

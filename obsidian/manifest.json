@@ -1,9 +1,9 @@
 {
   "id": "ai-journal",
   "name": "AI Journal",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "minAppVersion": "1.5.0",
-  "description": "AI Journal desktop pilot for approved ChatBridge project exports and synthetic trials.",
+  "description": "Builds an Obsidian knowledge journal from explicitly selected local ChatBridge projects.",
   "author": "AI Journal",
   "isDesktopOnly": true
 }
