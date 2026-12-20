@@ -17,12 +17,14 @@ from .publication import Publication
 from .source import _read_bytes as read_bytes, _unique, check_path
 from .commit import _hash, _replace
 from .state import LockBusy, locked_state
-from .storage import View, _legacy_filenames, read_view
+from .storage import _REVIEW_DECISION, View, _legacy_filenames, read_view
 
 _HOME = Path("AI Journal.md")
 _PROJECTS = Path("Проекты.md")
 _PERSONAL = Path("Личные знания.md")
 _DAILY = Path("Дневник.md")
+_REVIEW_LABELS = {"accept": "Принято как новое знание", "revise": "Применено как обновление",
+                  "reject": "Отклонено пользователем"}
 _ATTENTION = Path("Требует внимания.md")
 _HEX = r"[0-9a-f]{64}"
 _CREATE = re.compile(r"(create|revise|Review) ([\w.-]+) v([1-9][0-9]*) — (.+)")
@@ -219,11 +221,17 @@ class _Pages:
             navigation += " · " + self.link(page, _PERSONAL, "Личные знания")
         else:
             navigation += " · " + self.link(page, self.project_pages[project], self.project_title(project))
-        lines = [navigation, "## Предложение на проверке" if needs_review else "## Актуальное знание",
+        decision = self.view.reviewed.get(key)
+        heading = "Рассмотренное предложение" if decision else (
+            "Предложение на проверке" if needs_review else "Актуальное знание")
+        lines = [navigation, "## " + heading,
                  _quotation(current["content"]),
                  f"Версия {len(history)} · {_LABELS.get(current['status'], current['status'])} · "
-                 f"{_LABELS.get(current['review_status'], current['review_status'])}",
+                 + (_REVIEW_LABELS[decision.choice] if decision else
+                  _LABELS.get(current['review_status'], current['review_status'])),
                  "## Источники", _sources(self.runtime, current["source_refs"]), "## История изменений"]
+        if decision and decision.result:
+            lines.insert(2, self.note_link(page, decision.result))
         if len(history) == 1:
             lines.append("Предыдущих версий нет.")
         for version, op in reversed(list(enumerate(history[:-1], 1))):
@@ -248,7 +256,11 @@ class _Pages:
         groups = defaultdict(list)
         for event in self.days[day]:
             change, dispute = _CREATE.fullmatch(event), _DISPUTE.fullmatch(event)
-            if change and change[2] in self.notes:
+            if review := _REVIEW_DECISION.fullmatch(event):
+                key, choice, result = review.groups()
+                link = self.note_link(page, result if result != "-" else key)
+                groups["review_decision"].append(link + " — " + _REVIEW_LABELS[choice])
+            elif change and change[2] in self.notes:
                 groups[change[1]].append(f"{self.note_link(page, change[2])} · "
                                          f"версия {change[3]} — {_text(change[4])}")
             elif dispute and dispute[3] in self.notes:
@@ -261,7 +273,8 @@ class _Pages:
                 groups["other"].append(f"[Событие в исходном журнале](<{canonical}>)")
         lines = [self.nav(page) + " · " + self.link(page, _DAILY, "Ежедневный дневник")]
         for key, title in (("create", "Новые знания"), ("revise", "Изменения"),
-                           ("Review", "Предложения на проверке"), ("open", "Конфликты, открытые в этот день"),
+                           ("Review", "Предложения, поступившие на проверку"), ("review_decision", "Решения по предложениям"),
+                           ("open", "Конфликты, открытые в этот день"),
                            ("decision", "Решения по конфликтам"), ("other", "Другие события")):
             if groups[key] or key in {"create", "revise"}:
                 lines.extend([f"## {title}", "\n".join("- " + item for item in groups[key]) or "Нет."])
@@ -292,11 +305,12 @@ class _Pages:
             "- " + self.link(_DAILY, self.daily[day], day) for day in sorted(self.daily, reverse=True)
         ) or "Записей пока нет."]) + "\n"
         pages.update({path: self.diary(day) for day, path in self.daily.items()})
-        pending = ["- " + self.note_link(_ATTENTION, key) for key in self.pending]
+        pending = ["- " + self.note_link(_ATTENTION, key) for key in self.pending if key not in self.view.reviewed]
         conflicts = [_callout("warning", "Открытый конфликт",
                               [self.note_link(_ATTENTION, key), _text(conflict.proposal["content"])])
                      for key, items in self.conflicts.items() for _, conflict in items if conflict.status == "open"]
-        pages[_ATTENTION] = "\n\n".join([intro(_ATTENTION), "## Принадлежность на проверке",
+        pages[_ATTENTION] = "\n\n".join([intro(_ATTENTION), "## Предложения на проверке",
+                                         "Откройте команду Obsidian «AI Journal: Рассмотреть предложения».",
                                          "\n".join(pending) or "Нет.", "## Открытые конфликты",
                                          "\n\n".join(conflicts) or "Нет."]) + "\n"
         pages[_HOME] = "\n\n".join([

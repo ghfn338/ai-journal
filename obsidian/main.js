@@ -50,6 +50,13 @@ const errors = {
   account_mismatch: 'Выбран другой аккаунт. Используйте аккаунт установленной регистрации.',
   credential_storage: 'Не удалось открыть защищённое хранилище Windows.',
   session_busy: 'Сеанс занят другим процессом.',
+  review_unavailable: 'Не удалось открыть или сохранить предложение. Обновите список и проверьте состояние базы.',
+  review_stale: 'Предложение уже рассмотрено или знание изменилось. Откройте его заново.',
+  review_busy: 'База занята другим обновлением. Повторите после его завершения.',
+  review_invalid_sources: 'Исходные цитаты не удалось подтвердить по сохранённым снимкам.',
+  review_validation_failed: 'Решение не прошло проверку цитат, авторства, версии или дублей.',
+  review_open_conflict: 'У этой записи есть открытый конфликт. Существующее знание сохранено.',
+  review_details_too_large: 'Запись слишком велика для окна проверки. Откройте исходную заметку.',
 };
 const defaultSettings = { selected: [] };
 
@@ -555,6 +562,141 @@ function modelUsageText(event) {
   return parts.length ? ' · ' + parts.join(' · ') : '';
 }
 
+class ReviewWindow extends Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+
+  onOpen() {
+    this.closed = false;
+    this.setTitle('Требует внимания');
+    this.contentEl.addClass('ai-journal-ui');
+    this.status = this.contentEl.createEl('p', { attr: { 'aria-live': 'polite' } });
+    this.body = this.contentEl.createDiv();
+    void this.list();
+  }
+
+  onClose() {
+    this.closed = true;
+    this.contentEl.empty();
+  }
+
+  button(body, label, action) {
+    const button = body.createEl('button', { text: label, attr: { type: 'button' } });
+    button.addEventListener('click', () => { if (!this.loading) return action(); });
+    return button;
+  }
+
+  async ask(request, success) {
+    if (this.loading || this.closed) return;
+    this.loading = true;
+    this.status.setText('Проверяем сохранённые данные…');
+    let response;
+    try {
+      response = await this.plugin.reviewRequest(request);
+    } catch (error) {
+      if (!this.closed) this.status.setText(errors[error.code] || errors.review_unavailable);
+      return;
+    } finally {
+      this.loading = false;
+    }
+    if (this.closed) return;
+    this.status.setText('');
+    success(response);
+  }
+
+  page(event, offset, navigate, select, caption) {
+    const items = this.body.createEl('ul');
+    for (const item of event.items) this.button(items.createEl('li'), caption(item), () => select(item));
+    if (offset > 0) this.button(this.body, 'Предыдущая страница', () => navigate(Math.max(0, offset - 40)));
+    if (offset + event.items.length < event.total && event.items.length) {
+      this.button(this.body, 'Следующая страница', () => navigate(offset + event.items.length));
+    }
+  }
+
+  list(offset = 0) {
+    return this.ask({ action: 'list', offset }, event => {
+      this.body.empty();
+      this.body.createEl('p', { text: event.total ? 'Предложений на проверке: ' + event.total
+        : 'Предложений на проверке нет.' });
+      if (event.publication_pending) this.button(this.body, 'Обновить страницы Obsidian',
+        () => this.ask({ action: 'publish' }, response => this.saved(undefined, response)));
+      this.page(event, offset, next => this.list(next), item => this.detail(item.id),
+        item => item.title + ' · ' + item.project);
+    });
+  }
+
+  article(value) {
+    this.body.createEl('h3', { text: value.title });
+    this.body.createEl('p', { text: value.content, cls: 'ai-journal-text' });
+    const sources = this.body.createEl('details');
+    sources.createEl('summary', { text: 'Источники и дословные цитаты' });
+    for (const ref of value.sources) {
+      const author = ref.author === 'user' ? 'Пользователь' : ref.author === 'assistant' ? 'ChatGPT' : ref.author;
+      sources.createEl('p', { text: author + ' · реплика ' + (ref.locator + 1) });
+      sources.createEl('blockquote', { text: ref.quote, cls: 'ai-journal-text' });
+      sources.createEl('p', { text: 'Снимок: ' + ref.snapshot_id, cls: 'ai-journal-caption' });
+    }
+  }
+
+  detail(id) {
+    return this.ask({ action: 'detail', id }, proposal => this.showProposal(proposal));
+  }
+
+  showProposal(proposal) {
+    this.body.empty();
+    this.article(proposal);
+    this.body.createEl('p', { text: proposal.reason });
+    this.button(this.body, 'Принять как новое знание', () => this.confirm(proposal, 'accept'));
+    this.button(this.body, 'Обновить существующее знание', () => this.targets(proposal));
+    this.button(this.body, 'Отклонить предложение', () => this.confirm(proposal, 'reject'));
+    this.button(this.body, 'Оставить на проверке', () => this.list());
+  }
+
+  targets(proposal, offset = 0, query = '') {
+    const id = proposal.id;
+    return this.ask({ action: 'targets', id, offset, query }, event => {
+      this.body.empty();
+      this.body.createEl('h3', { text: 'Выберите актуальное знание этого проекта' });
+      const field = this.body.createEl('input', { attr: { type: 'search', maxlength: '120',
+        'aria-label': 'Поиск по названиям знаний' } });
+      field.value = query;
+      this.button(this.body, 'Найти', () => this.targets(proposal, 0, field.value));
+      if (!event.total) this.body.createEl('p', { text: 'Подходящих знаний нет. Записи с открытым конфликтом недоступны.' });
+      this.page(event, offset, next => this.targets(proposal, next, query),
+        item => this.ask({ action: 'target', id, target: item.id }, target => this.confirm(proposal, 'revise', target)),
+        item => item.title + ' · версия ' + item.version);
+      this.button(this.body, 'Назад', () => this.showProposal(proposal));
+    });
+  }
+
+  confirm(proposal, choice, target) {
+    this.body.empty();
+    this.article(proposal);
+    if (target) {
+      this.body.createEl('p', { text: 'Текущая версия ' + target.version + '. Она сохранится в истории.' });
+      this.article(target);
+    }
+    const label = { accept: 'Принять как новое знание', revise: 'Сохранить новую версию', reject: 'Отклонить предложение' };
+    this.body.createEl('p', { text: 'Решение сохраняется локально.' });
+    this.button(this.body, label[choice], () => this.ask({
+      action: 'decide', id: proposal.id, ticket: proposal.ticket, choice,
+      ...(target ? { target: target.id, target_ticket: target.ticket } : {}),
+    }, event => this.saved(proposal.id, event)));
+    this.button(this.body, 'Назад', () => this.showProposal(proposal));
+  }
+
+  saved(id, result) {
+    this.body.empty();
+    this.status.setText(result.published ? 'Решение сохранено. Страницы Obsidian обновлены.'
+      : 'Решение сохранено. Страницы Obsidian не обновились. Существующие правки сохранены.');
+    if (!result.published) this.button(this.body, 'Повторить публикацию',
+      () => this.ask({ action: 'publish', id }, event => this.saved(id, event)));
+    this.button(this.body, 'К списку предложений', () => this.list());
+  }
+}
+
 class JournalWindow extends Modal {
   constructor(plugin, testing = false, resultOnly = false) {
     super(plugin.app);
@@ -574,6 +716,11 @@ class JournalWindow extends Modal {
       else this.summary.createEl('p', { text: 'Здесь появятся изменения после первого сохранённого обновления в этой версии.' });
       return;
     }
+    const reviewButton = this.contentEl.createEl('button', { text: 'Требует внимания', attr: { type: 'button' } });
+    reviewButton.addEventListener('click', () => {
+      this.close();
+      new ReviewWindow(this.plugin).open();
+    });
     this.project = this.contentEl.createEl('h3', { text: this.projectName() });
     this.seriesState = 'idle';
     if (!this.testing && this.plugin.settings.real.project) {
@@ -1336,6 +1483,8 @@ module.exports = class AIJournalPlugin extends Plugin {
     this.registerDomEvent(button, 'click', () => new JournalWindow(this).open());
     this.addCommand({ id: 'open-last-result', name: 'Открыть последний результат',
       callback: () => new JournalWindow(this, false, true).open() });
+    this.addCommand({ id: 'review-proposals', name: 'Рассмотреть предложения',
+      callback: () => new ReviewWindow(this).open() });
   }
 
   async rememberLastResult(runIds) {
@@ -1365,6 +1514,18 @@ module.exports = class AIJournalPlugin extends Plugin {
     return this.runtimeCheck;
   }
 
+  async reviewRequest(request) {
+    if (this.running) throw launchError('review_busy');
+    const offline = this.isTestVault(false);
+    const host = this.hostVault();
+    if (!offline && !host && !this.isTestVault(true)) throw launchError('review_unavailable');
+    let response;
+    const code = await this.execute('review-local', event => { response = event; },
+      { ...request, scope: offline ? 'offline' : 'desktop', host_vault: host });
+    if (code || !response || response.type === 'failure') throw launchError(response?.code || 'review_unavailable');
+    return response;
+  }
+
   async execute(action, onEvent, input = null) {
     const { root, node, python } = await this.runtime(action === 'check');
     const { selected } = this.settings;
@@ -1373,7 +1534,8 @@ module.exports = class AIJournalPlugin extends Plugin {
       const series = action === 'run-real-series';
       const one = ['run-real-one', 'run-real-one-128'].includes(action);
       const chatCatalog = action === 'catalog-real' && input?.list_chats === true;
-      const frameLimit = one || chatCatalog ? 512 * 1024 : 64 * 1024;
+      const review = action === 'review-local';
+      const frameLimit = one || chatCatalog || review ? 512 * 1024 : 64 * 1024;
       const env = Object.fromEntries(['SystemRoot', 'PATH', 'LOCALAPPDATA', 'TEMP', 'TMP']
         .filter(key => Object.hasOwn(process.env, key)).map(key => [key, process.env[key]]));
       const route = ['login', 'logout', 'run-cloud', 'run-real', 'run-real-one', 'run-real-one-128', 'run-real-series'].includes(action) ? networkEnv(process.env) : null;
@@ -1417,7 +1579,7 @@ module.exports = class AIJournalPlugin extends Plugin {
             let event;
             try { event = JSON.parse(line); } catch { throw launchError('worker_invalid_event'); }
             if (!event || typeof event.type !== 'string') throw launchError('worker_invalid_event');
-            const limit = (event.type === 'consent' && event.preview || chatCatalog && event.type === 'catalog')
+            const limit = (event.type === 'consent' && event.preview || chatCatalog && event.type === 'catalog' || review)
               ? frameLimit : 64 * 1024;
             if (Buffer.byteLength(line) > limit) throw launchError('worker_event_too_large');
             if (series) watchdog(event.type === 'series_paused' ? 1_920_000 : 660_000);

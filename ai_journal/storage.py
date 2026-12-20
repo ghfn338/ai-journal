@@ -25,6 +25,16 @@ class Entry:
     input_snapshots: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ReviewDecision:
+    proposal: str
+    choice: str
+    result: str | None = None
+
+
+_REVIEW_DECISION = re.compile(r"Review decision (K-[a-f0-9]{64}) (accept|revise|reject) (K-[a-f0-9]{64}|-)")
+
+
 @dataclass
 class View:
     # Index zero is version one, last is current.
@@ -34,6 +44,7 @@ class View:
     journal: dict[str, Entry] = field(default_factory=dict)
     decisions: dict[str, tuple[str, Resolution]] = field(default_factory=dict)
     topics: dict[str, catalog.Topic] = field(default_factory=dict)
+    reviewed: dict[str, ReviewDecision] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -74,7 +85,8 @@ def _legacy_filenames(view: View) -> dict[str, str]:
     return names
 
 
-def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
+def _merge(view: View, batch: CheckedBatch, start: str,
+           review: ReviewDecision | None = None) -> Entry:
     events = []
     targets = set()
     changes = {}
@@ -147,6 +159,13 @@ def _merge(view: View, batch: CheckedBatch, start: str) -> Entry:
             raise ValueError("Unresolved conflict")
     for key, op in changes.items():
         view.notes[key] = (*view.notes.get(key, ()), op)
+    if review is not None:
+        decision = _record_review(view, f"Review decision {review.proposal} {review.choice} {review.result or '-'}")
+        if (set(changes) != ({decision.result} if decision.result else set())
+                or (decision.result and changes[decision.result]["action"]
+                    != ("create" if decision.choice == "accept" else "revise"))):
+            raise ValueError("Inconsistent review decision")
+        events.append(f"Review decision {review.proposal} {review.choice} {review.result or '-'}")
     return Entry(start, batch, tuple(events), tuple(sorted(targets)))
 
 
@@ -251,7 +270,8 @@ def _publish(root: Path, rid: str, files: dict[Path, bytes], *,
     return artifacts
 
 
-def prepare(runtime: Path, baseline: View, batch: CheckedBatch, run: Run) -> Prepared:
+def prepare(runtime: Path, baseline: View, batch: CheckedBatch, run: Run, *,
+            review: ReviewDecision | None = None) -> Prepared:
     """Supply a dedicated runtime and the complete prior view for this project."""
     root = runtime.absolute()
     _guard(root)
@@ -263,13 +283,13 @@ def prepare(runtime: Path, baseline: View, batch: CheckedBatch, run: Run) -> Pre
     entry = view.journal.get(rid)
     replay = entry is not None
     if entry:
-        if (entry.batch != batch or entry.started_at != run["started_at"]
+        if (review is not None or entry.batch != batch or entry.started_at != run["started_at"]
                 or entry.input_snapshots != run["input_snapshots"]):
             raise ValueError("Run ID reused")
         if rid != next(reversed(view.journal)):
             return Prepared(view, ())
     else:
-        entry = _merge(view, deepcopy(batch), run["started_at"])
+        entry = _merge(view, deepcopy(batch), run["started_at"], review)
         if not entry.events:
             return Prepared(view, ())
         entry.input_snapshots.update(deepcopy(run["input_snapshots"]))
@@ -370,6 +390,22 @@ def _read_note(root: Path, view: View, key: str, text: str) -> None:
         raise ValueError("Unexpected knowledge format")
 
 
+def _record_review(view: View, event: str) -> ReviewDecision:
+    match = _REVIEW_DECISION.fullmatch(event)
+    if match is None:
+        raise ValueError("Invalid review decision")
+    proposal, choice, result = match.groups()
+    if (proposal in view.reviewed or view.topics.get(proposal, {}).get("placement") != "needs_review"
+            or (choice == "reject") != (result == "-")
+            or result != "-" and (result not in view.notes
+                                   or view.topics.get(result, {}).get("placement") == "needs_review"
+                                   or view.notes[result][-1]["project"] != view.notes[proposal][-1]["project"])):
+        raise ValueError("Inconsistent review decision")
+    decision = ReviewDecision(proposal, choice, None if result == "-" else result)
+    view.reviewed[proposal] = decision
+    return decision
+
+
 def _read_daily(view: View, day: str, text: str) -> None:
     start = day + "T00:00:00+00:00"
     parts = text.removesuffix("\n").split("\n\n")
@@ -379,7 +415,10 @@ def _read_daily(view: View, day: str, text: str) -> None:
         rid = _identifier(parts.pop(0)[7:])
         events = []
         while parts[0].startswith("- "):
-            events.append(parts.pop(0)[2:])
+            event = parts.pop(0)[2:]
+            if event.startswith("Review decision "):
+                _record_review(view, event)
+            events.append(event)
         if rid in view.journal or not events:
             raise ValueError("Invalid run")
         # Only dated events are needed for subsequent daily rendering.

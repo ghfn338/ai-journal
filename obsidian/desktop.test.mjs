@@ -246,6 +246,10 @@ test('a freshly installed ZIP runs the local dependency check without manual pat
   assert.equal(events.at(-1).type, 'result');
   assert.equal(path.basename(events.at(-1).home), 'AI Journal.md');
   assert.match(await readFile(events.at(-1).home, 'utf8'), /\[Проекты\]/u);
+  const review = [];
+  const reviewInput = { action: 'list', scope: 'offline', host_vault: null };
+  assert.equal(await plugin.execute('review-local', event => review.push(event), reviewInput), 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(review)), [{ type: 'review_page', items: [], total: 0 }]);
 });
 
 test('login propagates the Windows proxy to Node when Obsidian has no proxy environment', async () => {
@@ -1073,4 +1077,74 @@ test('last committed result is restored locally after opening a new result windo
   assert.ok(rendered.includes('Требуют внимания · 1 — Датчик'));
   await click();
   assert.equal(opened, '2026-12-20');
+});
+
+
+test('attention window presents evidence, retains a deferred item, and confirms the selected current version', async () => {
+  const ctx = { module: { exports: {} }, require: name => name === 'obsidian' ? {
+    Plugin: class {}, PluginSettingTab: class {}, Modal: class { setTitle() {} },
+  } : {} };
+  runInNewContext(pluginCode + '\nObject.assign(globalThis, { ReviewWindow });', ctx);
+  function element(options = {}) {
+    return { text: options.text, children: [], handlers: {},
+      createEl(tag, opts) { const child = element(opts); this.children.push(child); return child; },
+      createDiv() { return this.createEl('div'); }, empty() { this.children.length = 0; },
+      addClass() {}, setText(text) { this.text = text; },
+      addEventListener(name, handler) { this.handlers[name] = handler; },
+    };
+  }
+  const plugin = new ctx.module.exports();
+  const rows = [{ id: 'proposal', title: 'Порог насоса', project: 'Стенд' }];
+  const calls = [];
+  plugin.hostVault = () => 'C:/Synthetic';
+  plugin.isTestVault = () => false;
+  const target = { type: 'review_target', id: 'candidate', title: 'Порог установки', version: 3,
+    content: 'Старый порог 60 °C.', ticket: 'tv', sources: [] };
+  const proposal = { type: 'review_detail', id: 'proposal', title: 'Порог насоса', ticket: 'pv',
+    content: 'Порог 65 °C.', reason: 'Два похожих знания.',
+    sources: [{ author: 'user', locator: 2, snapshot_id: 'synthetic', quote: 'Утверждаю 65 °C.' }] };
+  plugin.execute = async (action, emit, request) => {
+    assert.equal(action, 'review-local');
+    assert.equal(request.host_vault, 'C:/Synthetic');
+    calls.push(JSON.parse(JSON.stringify(request)));
+    switch (request.action) {
+      case 'list': emit({ type: 'review_page', total: rows.length, items: rows }); break;
+      case 'detail': emit(proposal); break;
+      case 'targets': emit({ type: 'review_page', total: 1,
+        items: [{ id: target.id, title: target.title, version: target.version }] }); break;
+      case 'target': emit(target); break;
+      case 'decide': emit({ type: 'review_saved', published: false }); break;
+      case 'publish': emit({ type: 'review_saved', published: true }); break;
+      default: assert.fail('Unexpected request');
+    }
+    return 0;
+  };
+  const window = new ctx.ReviewWindow(plugin);
+  window.contentEl = element();
+  window.onOpen();
+  await new Promise(setImmediate);
+  const children = element => [element, ...element.children.flatMap(children)];
+  const has = text => children(window.contentEl).some(item => item.text === text);
+  const click = async text => {
+    const button = children(window.contentEl).find(item => item.text === text && item.handlers.click);
+    assert.ok(button, 'Missing button ' + text);
+    await button.handlers.click();
+  };
+  await click('Порог насоса · Стенд');
+  assert.ok(has('Два похожих знания.'));
+  assert.ok(has('Утверждаю 65 °C.'));
+  assert.ok(has('Принять как новое знание'));
+  assert.ok(has('Отклонить предложение'));
+  await click('Оставить на проверке');
+  assert.deepEqual(calls.map(item => item.action), ['list', 'detail', 'list']);
+  await click('Порог насоса · Стенд');
+  await click('Обновить существующее знание');
+  await click('Порог установки · версия 3');
+  assert.ok(has('Старый порог 60 °C.'));
+  assert.ok(has('Текущая версия 3. Она сохранится в истории.'));
+  await click('Сохранить новую версию');
+  assert.deepEqual(calls.at(-1), { scope: 'desktop', host_vault: 'C:/Synthetic', action: 'decide',
+    id: 'proposal', ticket: 'pv', choice: 'revise', target: 'candidate', target_ticket: 'tv' });
+  await click('Повторить публикацию');
+  assert.ok(has('Решение сохранено. Страницы Obsidian обновлены.'));
 });

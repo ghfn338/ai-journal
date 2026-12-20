@@ -2,8 +2,8 @@
 import re
 from collections import Counter, defaultdict
 
-from . import agent
-from .validate import ValidationRejection, _project, _target
+from . import agent, catalog
+from .validate import ValidationRejection, _project, _target, saved_sources
 
 
 # Lexical cues identify candidates. The validator and the quoted text establish provenance.
@@ -34,6 +34,35 @@ def terms(text):
     words = re.findall(r"[^\W\d_]{3,}", text.casefold().replace("ё", "е"))
     return {next((alias for stem, alias in _ALIASES.items() if word.startswith(stem)), word[:5])
             for word in words if word not in _STOP}
+
+
+def _grounds(operation, snapshots, *, archived=False):
+    content = operation["content"]
+    if archived:
+        content, _ = catalog.review_text(content)
+    identity = operation["kind"], operation["status"], " ".join(content.split())
+    # A changed locator, timestamp or subquote of the same message adds no evidence.
+    messages = set()
+    for ref in operation["source_refs"]:
+        msg = snapshots[ref["source_id"]]["messages"][ref["locator"]]
+        messages.add((ref["source_id"], msg.get("message_id"), msg["author"], msg["content"]))
+    return identity, frozenset(messages)
+
+
+def resolved_grounds(view, runtime, project, inputs):
+    offered = {item["source_id"] for item in inputs}
+    resolved = defaultdict(list)
+    for key in view.reviewed:
+        proposal = view.notes[key][-1]
+        if proposal["project"] != project:
+            continue
+        refs = [ref for ref in proposal["source_refs"] if ref["source_id"] in offered]
+        if not refs:
+            continue
+        relevant = proposal | {"source_refs": refs}
+        identity, grounds = _grounds(relevant, saved_sources(runtime, relevant), archived=True)
+        resolved[identity].append(grounds)
+    return resolved
 
 
 class KnowledgeIndex:
@@ -87,7 +116,7 @@ class KnowledgeIndex:
                 rivals.append(key)
         return rivals
 
-    def review(self, proposal, snapshots, offered, blocked=(), *, visible=None):
+    def review(self, proposal, snapshots, offered, blocked=(), *, visible=None, resolved=None):
         """Route uncertain proposals to the existing transactional review placement."""
         authorized = {snap["source_id"]: snap for snap in snapshots}
         seen_targets = set()
@@ -128,6 +157,10 @@ class KnowledgeIndex:
                 if key in seen_targets:
                     raise ValueError("Repeated target")
                 seen_targets.add(key)
+            if resolved:
+                identity, grounds = _grounds(raw, authorized)
+                if any(grounds <= old for old in resolved.get(identity, ())):
+                    continue
             if action == "create":
                 previous = exact.get(raw["content"])
                 if previous and previous["status"] == raw["status"] and previous["kind"] == raw["kind"]:

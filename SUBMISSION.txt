@@ -2,8 +2,10 @@
 .gitignore
 AGENTS.md
 AI_Journal_T07_Evals.md
+LICENSE
 README.md
 RELEASE-0.1.3.md
+RELEASE-0.1.4.md
 SECURITY.md
 SUBMISSION.txt
 ai_journal/__init__.py
@@ -17,6 +19,7 @@ ai_journal/demo_transport.py
 ai_journal/desktop.py
 ai_journal/desktop_batches.py
 ai_journal/desktop_real.py
+ai_journal/desktop_review.py
 ai_journal/presentation.py
 ai_journal/publication.py
 ai_journal/source.py
@@ -74,3 +77,4 @@ tools/build_plugin.py
 obsidian/summary.py
 ai_journal/desktop_matching.py
 tests/test_desktop_matching.py
+tests/test_desktop_review.py

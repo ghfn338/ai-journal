@@ -22,7 +22,7 @@ def _current(view: storage.View, project: str) -> list[dict]:
     fields = ("knowledge_id", "content", "project", "kind", "status", "review_status")
     return [dict({k: history[-1][k] for k in fields}, version=len(history),
                  **{k: v for k, v in view.topics.get(key, {}).items() if k != "filename"})
-            for key, history in view.notes.items() if history[-1]["project"] == project]
+            for key, history in view.notes.items() if history[-1]["project"] == project and key not in view.reviewed]
 
 
 def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
@@ -106,7 +106,8 @@ def main(argv: list[str] | None = None, *, adapter: Adapter | None = None,
                         if approved is not None and approved not in proposal["operations"]:
                             proposal["operations"].append(approved)
                 batches.append(validate_batch(proposal, authorized, records,
-                                              conflicts=conflicts, resolutions=decisions))
+                                              conflicts=conflicts, resolutions=decisions,
+                                              archived_review_ids=frozenset(view.reviewed)))
             batch = CheckedBatch(tuple(o for b in batches for o in b.operations),
                                  tuple(c for b in batches for c in b.conflicts),
                                  tuple(d for b in batches for d in b.close_intents), "")

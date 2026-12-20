@@ -328,10 +328,11 @@ def model_metrics(data):
 
 
 class BatchAdapter:
-    def __init__(self, emit, inbound, portion, limit=None, *, visible=None):
+    def __init__(self, emit, inbound, portion, limit=None, *, visible=None, resolved=None):
         self.limit = REQUEST_BYTES if limit is None else limit
         self.offered = set()
         self.visible = visible
+        self.resolved = resolved
         self.pipe = PipeAdapter(emit, inbound, cloud=False)
         self.portion = portion
         self.too_large = False
@@ -381,7 +382,9 @@ class BatchAdapter:
     def review_proposal(self, proposal, snapshots, knowledge, conflicts):
         blocked = {conflict.proposal["knowledge_id"] for conflict in conflicts if conflict.status == "open"}
         visible = self.visible() if self.visible is not None else None
-        return KnowledgeIndex(knowledge).review(proposal, snapshots, self.offered, blocked, visible=visible)
+        resolved = self.resolved() if self.resolved is not None else ()
+        return KnowledgeIndex(knowledge).review(proposal, snapshots, self.offered, blocked,
+                                                visible=visible, resolved=resolved)
 
     def record_usage(self, metrics):
         self.metrics = model_metrics(metrics)

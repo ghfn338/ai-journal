@@ -14,6 +14,7 @@ from . import chatbridge, source
 from .__main__ import _current, main as update
 from .agent import AgentError, OUTPUT_SCHEMA
 from .desktop import STAGES
+from .desktop_matching import resolved_grounds
 from .desktop_batches import (
     BatchAdapter, Planner, REQUEST_BYTES, ROUND_REQUESTS,
     RequestSizeError, adaptive_portion, model_metrics, planned_request_bytes, request_base,
@@ -226,16 +227,20 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
         return [record for record in records if record["knowledge_id"] in keys]
 
     targets = None
+    resolved = {}
 
     def guard(current_view, inputs):
-        nonlocal scope_failed, targets
+        nonlocal scope_failed, targets, resolved
+        resolved = resolved_grounds(current_view, runtime, project, inputs)
         if restricted:
             if any(snap["source_id"] not in planner.allowed or snap["project"] != project for snap in inputs):
                 scope_failed = True
                 raise AgentError("Input outside the verified chat selection")
             targets = visible_keys(current_view)
             return
-        for versions in current_view.notes.values():
+        for key, versions in current_view.notes.items():
+            if key in current_view.reviewed:
+                continue
             current = versions[-1]
             if current["project"] == options["project"] and any(
                 ref["source_id"] not in planner.allowed for ref in current["source_refs"]
@@ -322,7 +327,8 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
         run_id = uuid4().hex
         emit({"type": "batch_started", "run_id": run_id})
         adapter = BatchAdapter(emit, inbound, portion, request_bytes_limit,
-                               visible=(lambda: targets) if restricted else None)
+                               visible=(lambda: targets) if restricted else None,
+                               resolved=lambda: resolved)
         rejection = {}
         capture = io.StringIO()
         with redirect_stdout(capture), redirect_stderr(io.StringIO()):

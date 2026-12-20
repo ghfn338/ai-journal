@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 import re
 from typing import Literal, NotRequired, Sequence, TypedDict
 
@@ -140,6 +141,22 @@ def _project(ref: Reference, selected: dict[str, SourceSnapshot]) -> str:
     return snap["project"]
 
 
+def saved_sources(runtime: Path, proposal: CheckedOperation) -> dict[str, SourceSnapshot]:
+    """Validate citations against the immutable snapshots named by the proposal."""
+    snapshots = {}
+    for ref in proposal["source_refs"]:
+        sid = ref["snapshot_id"]
+        _require(isinstance(sid, str) and bool(re.fullmatch(r"[a-f0-9]{64}", sid)),
+                 "Invalid snapshot fingerprint")
+        if sid not in snapshots:
+            snap = source._read(runtime / "snapshots" / (sid + ".json"), root=runtime)
+            snapshots[sid] = snap | {"snapshot_id": sid, "fingerprint": sid}
+    selected = _selected(list(snapshots.values()))
+    for ref in proposal["source_refs"]:
+        _require(_project(ref, selected) == proposal["project"], "Invalid project")
+    return selected
+
+
 def _target(current: dict, key: str, version: int, project: str) -> None:
     _require(type(key) is str and key in current, "Unknown or stale target", "unknown_knowledge")
     _require(type(version) is int and current[key]["version"] == version,
@@ -191,7 +208,8 @@ def _metadata_changed(previous: dict, revision: dict) -> bool:
 
 
 def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowledge: list[dict],
-                   *, conflicts: Sequence[Conflict] = (), resolutions: Sequence[Resolution] = ()) -> CheckedBatch:
+                   *, conflicts: Sequence[Conflict] = (), resolutions: Sequence[Resolution] = (),
+                   archived_review_ids: frozenset[str] = frozenset()) -> CheckedBatch:
     """Return independent checked data or raise ValueError. No persistence or semantic inference."""
     _require(agent.matches_batch(batch), "Invalid T-03 batch")
     source._canonical(batch)  # Also reject invalid UTF-8, as in parse_response.
@@ -241,6 +259,10 @@ def validate_batch(batch: ProposalBatch, snapshots: list[SourceSnapshot], knowle
             identity = (project, raw["content"])
             if action == "create":
                 key = "K-" + source._digest(source._canonical(identity))
+                if key in archived_review_ids:
+                    # An archived proposal keeps its old path. New evidence has its own ID.
+                    key = "K-" + source._digest(source._canonical([identity, raw.get("placement"), refs]))
+                _require(key not in archived_review_ids, "Knowledge ID collision")
                 _require(key not in current, "Knowledge ID collision")
                 if "title" in raw:
                     raw["title"] = " ".join(raw["title"].split())

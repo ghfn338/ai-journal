@@ -58,6 +58,20 @@ def topic_fields(topic: object) -> bool:
                                  topic["filename"].split(".")[0], re.I))
 
 
+_REVIEW_REASON = re.compile(
+    r"(?:Предложено обновление|Возможный конфликт|Возможное совпадение|"
+    r"Нужно проверить совпадение или изменение): [^\n]+\."
+)
+
+
+def review_text(content: str) -> tuple[str, str]:
+    # Older review notes may end with the local matcher's explanation.
+    body, separator, tail = content.rpartition("\n\n")
+    if separator and body.strip() and _REVIEW_REASON.fullmatch(tail):
+        return body, tail
+    return content, "Нужно подтвердить принадлежность или соответствие существующему знанию."
+
+
 def legacy_title(content: str) -> str:
     first = re.split(r"(?<=[.!?])\s+", " ".join(content.split()), maxsplit=1)[0]
     return safe_name(first)

@@ -144,7 +144,7 @@ async function main() {
     const root = join(await realpath(base), 'AIJournal-Desktop');
     await prepareProfile(root);
     const profile = join(root, 'credentials');
-    if (['check', 'run-offline', 'run-cloud', 'catalog-real', 'run-real', 'run-real-series', 'run-real-one', 'run-real-one-128', 'inspect-real', 'summarize-real'].includes(action)) {
+    if (['check', 'run-offline', 'run-cloud', 'catalog-real', 'run-real', 'run-real-series', 'run-real-one', 'run-real-one-128', 'inspect-real', 'summarize-real', 'review-local'].includes(action)) {
       check(typeof python === 'string' && isAbsolute(python), 'Configure an absolute Python executable');
       const stat = await lstat(python);
       check(stat.isFile() && !stat.isSymbolicLink() && /\.(?:exe)$/i.test(python), 'Invalid Python executable');
@@ -164,16 +164,24 @@ async function main() {
         emit({ type: 'auth', ...await signIn(profile, undefined, stage => emit({ type: 'auth_progress', stage })) });
         return 0;
       case 'logout': emit({ type: 'auth', ...await signOut(profile) }); return 0;
+      case 'review-local':
       case 'summarize-real': {
         const control = frames(process.stdin);
         try {
           const input = (await control.next()).value;
-          const result = spawnSync(python, ['-E', '-s', '-B', '-m', 'obsidian.summary', root], {
+          const review = action === 'review-local';
+          const module = review ? 'ai_journal.desktop_review' : 'obsidian.summary';
+          const result = spawnSync(python, ['-E', '-s', '-B', '-m', module, root], {
             input: JSON.stringify(input) + '\n', cwd: repository, env: childEnv(), windowsHide: true,
-            encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024,
+            encoding: 'utf8', timeout: 30_000, maxBuffer: review ? 512 * 1024 + 1 : 64 * 1024,
           });
-          check(result.status === 0, 'Committed summary unavailable');
-          emit(JSON.parse(result.stdout));
+          check(result.status === 0 || review && result.status === 1 && result.stdout,
+            'Local data unavailable');
+          const event = JSON.parse(result.stdout);
+          check(!review || (result.status === 1) === (event.type === 'failure'),
+            'Unexpected local review response');
+          emit(event);
+          if (review) return result.status;
           return 0;
         } finally {
           process.stdin.destroy();

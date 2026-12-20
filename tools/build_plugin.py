@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-TOP_LEVEL = ("obsidian/main.js", "obsidian/manifest.json", "obsidian/styles.css")
+TOP_LEVEL = ("obsidian/main.js", "obsidian/manifest.json", "obsidian/styles.css", "LICENSE")
 WORKER = ("obsidian/auth.mjs", "obsidian/real_worker.mjs", "obsidian/worker.mjs",
           "obsidian/summary.py", "obsidian/preview.py", "research/siwc_transport.mjs",
           ".agents/skills/ai-journal/SKILL.md")

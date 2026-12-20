@@ -218,6 +218,21 @@ class Session:
                selected: Sequence[SourceSnapshot], artifacts: Sequence[Artifact],
                expected: Mapping[Path, str | None], staged_hashes: Mapping[Path, str]) -> None:
         """One attempt per session. Supply trusted T-01 output and T-05a digests."""
+        select_changed(previous, selected)
+        offered = {s["source_id"]: s["fingerprint"] for s in selected}
+        _require(bool(required) and required == offered.keys()
+                 and run["input_snapshots"].items() <= offered.items(), "inputs")
+        self._commit(previous, run, artifacts, expected, staged_hashes)
+
+    def commit_review(self, previous: State, run: Run, artifacts: Sequence[Artifact],
+                      expected: Mapping[Path, str | None], staged_hashes: Mapping[Path, str]) -> None:
+        # A local decision never marks sources as processed.
+        _require(run["input_snapshots"] == {} and any(a.target.parent == Path("daily")
+                                                    for a in artifacts), "review inputs")
+        self._commit(previous, run, artifacts, expected, staged_hashes)
+
+    def _commit(self, previous: State, run: Run, artifacts: Sequence[Artifact],
+                expected: Mapping[Path, str | None], staged_hashes: Mapping[Path, str]) -> None:
         _require(self._active, "inactive session")
         self._active = False
         previous, run = deepcopy((previous, run))
@@ -226,10 +241,6 @@ class Session:
         _identifier(rid)
         _require(self._state() == previous and _read(self._manifest) is None
                  and _read(self._receipt(rid)) is None, "stale run")
-        select_changed(previous, selected)
-        offered = {s["source_id"]: s["fingerprint"] for s in selected}
-        _require(bool(required) and required == offered.keys()
-                 and run["input_snapshots"].items() <= offered.items(), "inputs")
         _require(expected.keys() == staged_hashes.keys() == {a.target for a in artifacts},
                  "artifact inventory")
         staging = self._root / "staging" / rid
