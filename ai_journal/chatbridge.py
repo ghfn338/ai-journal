@@ -16,8 +16,12 @@ from . import source
 PLUGIN = ".obsidian/plugins/ai-chatbridge"
 VERSION = "0.58.5"
 BUILD_HASHES = {
-    VERSION: "b634e73e49e29437c4514f2262091185e73644ece6857101ac5a880be23e6",
-    "0.65.6": "235c2d6c476263ca5ebed381f75025ed58fc229a80eba690cf85311a938321de",
+    VERSION: ("b634e73e49e29437c4514f2262091185e73644ece6857101ac5a880be23e6",),
+    "0.65.6": (
+        "235c2d6c476263ca5ebed381f75025ed58fc229a80eba690cf85311a938321de",
+        "4a5e81a0d27673905d4dc90b8e9caeb6eb62cd71ef1628a131b66b0410c67136",
+    ),
+    "0.65.9": ("f72663a63f3ab95acabf783b90620ec2463967e6d662fcdc2d0b1f8494ccd867",),
 }
 PROJECT = re.compile(r"g-p-[0-9a-z]{16,64}", re.ASCII)
 CHAT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.ASCII)
@@ -186,7 +190,8 @@ def verify_build(vault, expected_hash=None):
         raise PreflightError("unsupported_chatbridge_version", detected_version=safe_version,
                              supported_versions=list(BUILD_HASHES))
     code = read_local(vault, f"{PLUGIN}/main.js", PAGE_LIMIT, "build_unavailable")
-    if sha256(code).hexdigest() != (expected_hash if expected_hash is not None else BUILD_HASHES[version]):
+    approved = BUILD_HASHES[version] if expected_hash is None else (expected_hash,)
+    if sha256(code).hexdigest() not in approved:
         raise PreflightError("unsupported_chatbridge_build", detected_version=version,
                              supported_versions=list(BUILD_HASHES))
     return version
@@ -292,6 +297,42 @@ def project_catalog(data):
     return result
 
 
+def chat_catalog(data, account, project):
+    require(matches(ACCOUNT, account) and matches(PROJECT, project), "invalid_explicit_selection")
+    views = account_views(data)
+    require(account in views, "unknown_chatgpt_account")
+    web = views[account]
+    _, generation, known, queue, scope = inventory_of(web)
+    if scope[1]:
+        require(project in scope[3], "project_outside_inventory_scope")
+    index = object_field(web.get("index"), "missing_chat_index")
+    pending = object_field(web.get("pendingCaptures", {}), "invalid_pending_captures")
+    deleted = object_field(web.get("deletedChats", {}), "invalid_deleted_chats")
+    rows = []
+    for chat, record in known.items():
+        if not (matches(CHAT, chat) and isinstance(record, dict) and type(record.get("generation")) is int
+                and record["generation"] == generation and record.get("archived") is not True):
+            continue
+        item = record.get("item")
+        if (not isinstance(item, dict) or item.get("id") != chat or item.get("gizmo_id") != project
+                or item.get("is_archived") is True or chat in queue or chat in pending or chat in deleted
+                or not isinstance(index.get(chat), dict)):
+            continue
+        name = item.get("title")
+        title = " ".join(name.split())[:120] if isinstance(name, str) and name.isprintable() else ""
+        rows.append({"id": chat, "title": title})
+    return rows
+
+
+def explicit_chat_ids(value):
+    if value is None:
+        return None
+    require(isinstance(value, list) and 0 < len(value) <= MAX_CANDIDATES
+            and all(matches(CHAT, chat) for chat in value)
+            and len(set(value)) == len(value), "invalid_chat_selection")
+    return set(value)
+
+
 def positive_iso(value):
     if not isinstance(value, str):
         return False
@@ -318,7 +359,7 @@ def check_page(raw, *, chat, project, primary, index_time, previous, messages, c
         if version == VERSION:
             require(int(page["update_time"]) == int(datetime.fromisoformat(index_time).timestamp()),
                     "raw_revision_mismatch")
-        # In 0.65.6 the index revision is taken from the list, not the detail endpoint.
+        # In 0.65.x the index revision is taken from the list, not the detail endpoint.
         # The current inventory revision and the pinned SHA-256 bind the raw bytes.
     pagination = object_field(page.get("page_info"), "invalid_pagination")
     require(type(pagination.get("has_previous_page")) is bool and previous, "invalid_pagination")
@@ -416,7 +457,7 @@ def match_files(vault, raw_root, chat, project, entry, row, owner, claims, budge
     return len(candidates), len(messages)
 
 
-def check_selection(vault, raw_root, data, account, selected, verified, version, limits, on_chat):
+def check_selection(vault, raw_root, data, account, selected, verified, version, limits, on_chat, chats):
     views = account_views(data)
     require(account in views, "unknown_chatgpt_account")
     web = views[account]
@@ -433,6 +474,9 @@ def check_selection(vault, raw_root, data, account, selected, verified, version,
     budget = [limits.total_bytes]
     verified_pages = verified_messages = candidates = 0
     for chat, value in known.items():
+        if chats is not None and chat not in chats:
+            excluded["unselected_chat"] += 1
+            continue
         record = object_field(value, "invalid_inventory_row")
         require(type(record.get("generation")) is int, "invalid_inventory_generation")
         if record["generation"] != generation:
@@ -502,7 +546,8 @@ def _source_directory(vault, raw_root):
 
 
 def preflight(vault, computer, *, account=None, raw_root=None, projects=(), expected_hash=None,
-              verified=None, limits=None, on_chat=None):
+              verified=None, limits=None, on_chat=None, chat_ids=None, catalog_scope=None):
+    chats = explicit_chat_ids(chat_ids)
     vault = export_vault(str(vault))
     version = verify_build(vault, expected_hash)
     computer = choose_history(vault, computer)
@@ -522,16 +567,26 @@ def preflight(vault, computer, *, account=None, raw_root=None, projects=(), expe
                 for entry in accounts:
                     entry["source_issue"] = str(exc)
         result = {"status": "catalog_only", "real_model_use": "blocked", "version": version, "accounts": accounts}
+        if catalog_scope is not None:
+            rows = chat_catalog(data, *catalog_scope)
+            require(len(rows) <= 1000
+                    and len(json.dumps(rows, ensure_ascii=True, separators=(",", ":"))) <= 400 * 1024,
+                    "too_many_catalog_chats")
+            result["chats"] = rows
     else:
         require(matches(ACCOUNT, account) and bool(projects) and len(projects) <= 32
                 and all(matches(PROJECT, project) for project in projects)
                 and len(set(projects)) == len(projects), "invalid_explicit_selection")
+        if chats is not None:
+            require(len(projects) == 1, "invalid_explicit_selection")
+            available = {row["id"] for row in chat_catalog(data, account, projects[0])}
+            require(chats <= available, "selected_chat_unavailable")
         if not raw_root:
             settings, settings_digest = shared_settings(vault)
             raw_root = configured_raw_root(settings, account)
         raw_root = _source_directory(vault, raw_root)
         limits = limits or ReadLimits(PAGE_LIMIT, MAX_PAGES, READ_BUDGET, READ_BUDGET)
-        result = check_selection(vault, raw_root, data, account, set(projects), verified, version, limits, on_chat)
+        result = check_selection(vault, raw_root, data, account, set(projects), verified, version, limits, on_chat, chats)
         result["version"] = version
         result["project_names"] = {entry["id"]: entry["name"]
                                    for item in project_catalog(data) if item["account"] == account

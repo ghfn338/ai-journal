@@ -87,7 +87,7 @@ class KnowledgeIndex:
                 rivals.append(key)
         return rivals
 
-    def review(self, proposal, snapshots, offered, blocked=()):
+    def review(self, proposal, snapshots, offered, blocked=(), *, visible=None):
         """Route uncertain proposals to the existing transactional review placement."""
         authorized = {snap["source_id"]: snap for snap in snapshots}
         seen_targets = set()
@@ -115,6 +115,11 @@ class KnowledgeIndex:
             strong = {candidate for candidate, proven, _ in candidates if proven}
             change = _CHANGE.search(evidence)
             if key is not None:
+                if visible is not None and key not in visible:
+                    error = ValidationRejection("knowledge_outside_chat_selection",
+                                                "Target outside the selected conversations")
+                    error.operation = operation
+                    raise error
                 try:
                     _target(self.records, key, raw["expected_version"], project)
                 except ValidationRejection as error:
@@ -153,8 +158,10 @@ class KnowledgeIndex:
             else:
                 title, category = raw["title"], raw["category"]
                 caption = "Нужно проверить совпадение или изменение"
-                target = ", ".join(self.records[candidate].get("title", "Запись")
-                                   for candidate in rivals[:3]) or "цель не определена"
+                relevant = [candidate for candidate in rivals if visible is None or candidate in visible]
+                target = ", ".join(self.records[candidate].get("title", "Запись") for candidate in relevant[:3])
+                if not target:
+                    target = "возможное совпадение с другой записью проекта" if rivals else "цель не определена"
             content = f"{raw['content']}\n\n{caption}: {target}."
             if previous := exact.get(content):
                 if previous.get("placement") == "needs_review":

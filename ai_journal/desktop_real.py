@@ -137,13 +137,20 @@ def save_run_evidence(runtime, folder_name, run_id, evidence):
 def execute(root, options, emit, inbound, *, catalog=False, preview_one=False, series=False, request_limit=None,
             request_bytes_limit=None):
     keys = {"vault", "computer", "raw_root", "account", "project"}
-    if not isinstance(options, dict) or set(options) not in (keys, keys | {"host_vault"}):
+    optional = {"host_vault", "list_chats"} if catalog else {"host_vault", "chat_ids"}
+    if not isinstance(options, dict) or not keys <= options.keys() <= keys | optional:
         raise chatbridge.PreflightError("invalid_explicit_selection")
     if catalog:
-        report = chatbridge.preflight(options["vault"], options["computer"], raw_root=options["raw_root"])
-        emit({"type": "catalog", "accounts": report["accounts"], "version": report["version"]})
+        detail = options.get("list_chats") is True
+        selection = (options["account"], options["project"]) if detail else None
+        report = chatbridge.preflight(options["vault"], options["computer"],
+                                      raw_root=options["raw_root"], catalog_scope=selection)
+        event = {"type": "catalog", "version": report["version"]}
+        event["chats" if detail else "accounts"] = report["chats" if detail else "accounts"]
+        emit(event)
         return 0
 
+    chatbridge.explicit_chat_ids(options.get("chat_ids"))
     chatbridge.require(not (preview_one and series) and
                        (request_limit is None or series and type(request_limit) is int
                         and 1 <= request_limit <= 2**53 - 1), "invalid_request_limit")
@@ -175,7 +182,8 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
         source.check_path(runtime / "state.json")
         previous = read_state(runtime)
         view, _ = read_view(runtime, canonical)
-    existing = _current(view, options["project"])
+    project = options["project"]
+    restricted = options.get("chat_ids") is not None
     base = request_base(options["project"], [])
     # Plan against the envelope without stored knowledge, then fit the relevant context of each portion.
     portion_bytes = max(1, request_bytes_limit - base)
@@ -192,7 +200,7 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
     report = chatbridge.preflight(
         vault, options["computer"], account=options["account"], raw_root=options["raw_root"],
         projects=[options["project"]], limits=chatbridge.BATCH_LIMITS,
-        on_chat=collect,
+        on_chat=collect, chat_ids=options.get("chat_ids"),
     )
     if report["issues"]:
         emit({"type": "failure", "code": "source_check_failed", "issues": report["issues"]})
@@ -204,8 +212,29 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
     scope_failed = False
     stage = "plans"
 
-    def guard(current_view, _):
-        nonlocal scope_failed
+    def visible_keys(current_view):
+        return {key for key, versions in current_view.notes.items()
+                if versions[-1]["project"] == project
+                and all(ref["source_id"] in planner.allowed
+                        for version in versions for ref in version["source_refs"])}
+
+    def context_records(current_view):
+        records = _current(current_view, project)
+        if not restricted:
+            return records
+        keys = visible_keys(current_view)
+        return [record for record in records if record["knowledge_id"] in keys]
+
+    targets = None
+
+    def guard(current_view, inputs):
+        nonlocal scope_failed, targets
+        if restricted:
+            if any(snap["source_id"] not in planner.allowed or snap["project"] != project for snap in inputs):
+                scope_failed = True
+                raise AgentError("Input outside the verified chat selection")
+            targets = visible_keys(current_view)
+            return
         for versions in current_view.notes.values():
             current = versions[-1]
             if current["project"] == options["project"] and any(
@@ -215,7 +244,7 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
                 raise AgentError("Current project references a source outside the verified batch")
 
     try:
-        guard(view, None)
+        guard(view, ())
     except AgentError:
         emit({"type": "failure", "code": "source_check_failed",
               "issues": {"previous_source_outside_selection": 1}})
@@ -226,6 +255,7 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
         stage = STAGES[phase]
         emit({"type": "progress", "stage": stage, "run_id": run_id})
 
+    existing = context_records(view)
     portions = planner.portions
     # This inventory is prepared once. A paused series keeps the same verified local copies.
     limit = request_limit if request_limit is not None else len(portions)
@@ -277,7 +307,7 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
             current_view, _ = read_view(runtime, canonical)
         try:
             portion, remainder = adaptive_portion(folder, pending[0], options["project"],
-                                                  _current(current_view, options["project"]), request_bytes_limit)
+                                                  context_records(current_view), request_bytes_limit)
         except RequestSizeError as exc:
             failure = {"type": "failure", "code": "request_too_large", "stage": "plans",
                        "request_size": exc.details}
@@ -291,7 +321,8 @@ def run_portions(folder, vault, runtime, canonical, output, options, emit, inbou
                                               "chats": {piece.key: piece.entry for piece in portion.pieces}}))
         run_id = uuid4().hex
         emit({"type": "batch_started", "run_id": run_id})
-        adapter = BatchAdapter(emit, inbound, portion, request_bytes_limit)
+        adapter = BatchAdapter(emit, inbound, portion, request_bytes_limit,
+                               visible=(lambda: targets) if restricted else None)
         rejection = {}
         capture = io.StringIO()
         with redirect_stdout(capture), redirect_stderr(io.StringIO()):
@@ -374,8 +405,9 @@ def main():
         print(json.dumps(event, ensure_ascii=True, separators=(",", ":")), file=stream, flush=True)
 
     try:
-        line = sys.stdin.buffer.readline(8193)
-        chatbridge.require(line.endswith(b"\n") and len(line) <= 8192, "invalid_explicit_selection")
+        frame_limit = 32 * 1024
+        line = sys.stdin.buffer.readline(frame_limit + 1)
+        chatbridge.require(line.endswith(b"\n") and len(line) <= frame_limit, "invalid_explicit_selection")
         options = json.loads(line)
         if args.inspect_run:
             fields = options if isinstance(options, dict) else {}

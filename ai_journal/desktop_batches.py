@@ -328,9 +328,10 @@ def model_metrics(data):
 
 
 class BatchAdapter:
-    def __init__(self, emit, inbound, portion, limit=None):
+    def __init__(self, emit, inbound, portion, limit=None, *, visible=None):
         self.limit = REQUEST_BYTES if limit is None else limit
         self.offered = set()
+        self.visible = visible
         self.pipe = PipeAdapter(emit, inbound, cloud=False)
         self.portion = portion
         self.too_large = False
@@ -379,7 +380,8 @@ class BatchAdapter:
 
     def review_proposal(self, proposal, snapshots, knowledge, conflicts):
         blocked = {conflict.proposal["knowledge_id"] for conflict in conflicts if conflict.status == "open"}
-        return KnowledgeIndex(knowledge).review(proposal, snapshots, self.offered, blocked)
+        visible = self.visible() if self.visible is not None else None
+        return KnowledgeIndex(knowledge).review(proposal, snapshots, self.offered, blocked, visible=visible)
 
     def record_usage(self, metrics):
         self.metrics = model_metrics(metrics)
@@ -397,6 +399,9 @@ class BatchAdapter:
             raise AgentError("A portion must belong to one approved chat and project")
         instructions = BATCH_INSTRUCTIONS.encode()
         projected = [compact_snapshot(item) for item in ordered]
+        if self.visible is not None:
+            visible = self.visible()
+            knowledge = [record for record in knowledge if record["knowledge_id"] in visible]
         index = KnowledgeIndex(knowledge)
         selected = portion_records(index, ordered, "")
         def serialize(records):
