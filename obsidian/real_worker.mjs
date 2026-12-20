@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { moduleArgs } from './python_runtime.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { publicError, withAccess } from './auth.mjs';
@@ -135,9 +136,9 @@ export async function realTrial({ python, root, catalog, inspectRun = false, pre
   check(!series || (!catalog && !inspectRun && !previewOne
     && (requestLimit === null || Number.isSafeInteger(requestLimit) && requestLimit > 0)), 'Invalid series limit');
   const requestLimitBytes = desktopRequestLimit;
-  const child = spawnWorker(python, ['-E', '-s', '-B', '-m', 'ai_journal.desktop_real', '--root', root,
+  const child = spawnWorker(python, moduleArgs(repository, 'ai_journal.desktop_real', '--root', root,
     ...(catalog ? ['--catalog'] : []), ...(inspectRun ? ['--inspect-run'] : []), ...(previewOne ? ['--preview-one'] : []),
-    ...(series ? ['--series-limit', requestLimit === null ? 'all' : String(requestLimit)] : [])], {
+    ...(series ? ['--series-limit', requestLimit === null ? 'all' : String(requestLimit)] : [])), {
     cwd: repository, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
   child.stdin.on('error', () => {});

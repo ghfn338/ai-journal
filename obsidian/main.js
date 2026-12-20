@@ -300,37 +300,66 @@ function insideDirectory(candidate, directory) {
   return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
 }
 
-async function compatibleRuntime(kind, vault, root, env) {
-  const executable = kind + '.exe';
+async function probeRuntime(kind, file, root, env) {
   const args = kind === 'python'
     ? ['-I', '-S', '-c', 'import sys; print(".".join(map(str, sys.version_info[:3])))']
     : ['--use-env-proxy', '--version'];
+  try {
+    const version = await new Promise((resolve, reject) => {
+      execFile(file, args, { cwd: root, env: runtimeEnvironment(env), windowsHide: true,
+        maxBuffer: 4096, timeout: 3000 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+    });
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version);
+    if (!match) return null;
+    const [, major, minor] = match.map(Number);
+    const supported = kind === 'python' ? major === 3 && minor >= 13 : major >= 22;
+    return supported ? version.replace(/^v/, '') : null;
+  } catch { return null; }
+}
+
+async function compatibleRuntime(kind, vault, root, env) {
   const seen = new Set();
   for (const dir of candidateDirectories(env, kind)) {
-    const file = path.join(dir, executable);
+    const file = path.join(dir, kind + '.exe');
     try {
-      if (!/\.exe$/i.test(file) || /(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(file)) continue;
+      if (/(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(file)) continue;
       const canonical = realpathSync.native(file);
       const key = canonical.toLowerCase();
       if (seen.has(key) || insideDirectory(canonical, vault) || !statSync(canonical).isFile()) continue;
       seen.add(key);
-      const version = await new Promise((resolve, reject) => {
-        execFile(canonical, args, { cwd: root, env: runtimeEnvironment(env), windowsHide: true,
-          maxBuffer: 4096, timeout: 3000 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
-      });
-      const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version);
-      if (!match) continue;
-      const [, major, minor] = match.map(Number);
-      if (kind === 'python' ? major === 3 && minor >= 13 : major >= 22) return canonical;
+      if (await probeRuntime(kind, canonical, root, env)) return canonical;
     } catch { /* Continue to the next compatible executable. */ }
   }
-  throw launchError(kind + '_unavailable');
+  return null;
+}
+
+const componentTitles = { python: 'Python', node: 'Node.js' };
+const setupStages = { download: 'Загрузка', verify: 'Проверка контрольной суммы', extract: 'Распаковка',
+  test: 'Проверка запуска' };
+const setupErrors = {
+  setup_cancelled: 'Установка отменена. Готовые компоненты сохранены.',
+  setup_network: 'Не удалось скачать компонент. Проверьте подключение и повторите установку.',
+  setup_proxy: 'Прокси запрашивает авторизацию. Проверьте подключение Windows и повторите установку.',
+  setup_timeout: 'Поставщик слишком долго не отвечал. Повторите установку.',
+  setup_integrity: 'Полученный файл не совпадает с проверенной версией. Запуск отменён.',
+  setup_archive: 'Архив не прошёл проверку структуры. Запуск отменён.',
+  setup_path: 'Windows не разрешила запись в локальный каталог AI Journal или путь недоступен.',
+  setup_space: 'Не хватает места для установки. Освободите место и повторите попытку.',
+  setup_incompatible: 'Компонент скачан, но Windows не смогла его запустить.',
+  setup_existing: 'Ранее установленный компонент повреждён или блокируется Windows. Подробности в инструкции.',
+  setup_plan_changed: 'Список недостающих компонентов изменился. Проверьте его перед загрузкой.',
+  setup_unavailable: 'Не удалось запустить установку. Проверьте политику запуска Windows и повторите попытку.',
+};
+
+function downloadSize(bytes) {
+  return (bytes / 1024 ** 2).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' МиБ';
 }
 
 function runtimeFiles(candidate) {
   try {
     if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) return false;
-    return ['obsidian/worker.mjs', 'ai_journal/__main__.py', 'research/node_modules/openai/package.json']
+    return ['obsidian/worker.mjs', 'obsidian/python_runtime.mjs', 'obsidian/runtime_setup.cjs',
+      'obsidian/runtime_setup.ps1', 'ai_journal/__main__.py', 'research/node_modules/openai/package.json']
       .every(file => statSync(path.join(candidate, file)).isFile());
   } catch { return false; }
 }
@@ -1372,37 +1401,101 @@ class JournalSettings extends PluginSettingTab {
     const advanced = containerEl.createEl('details', { cls: 'ai-journal-ui' });
     advanced.createEl('summary', { text: 'Расширенные настройки' });
     const dependencies = main.createEl('p', { attr: { 'aria-live': 'polite' } });
-    const installation = main.createEl('details', { attr: { hidden: '' } });
-    installation.createEl('summary', { text: 'Установить Python или Node.js' });
-    installation.createEl('p', { text: 'Выберите нужную команду в PowerShell. Затем перезапустите Obsidian.' });
-    installation.createEl('pre', { text: 'winget install --exact --id Python.Python.3.13' });
-    installation.createEl('pre', { text: 'winget install --exact --id OpenJS.NodeJS' });
-    const refreshDependencies = async (recheck = false) => {
-      dependencies.setText('Проверка Python, Node.js и комплекта AI Journal…');
+    const installation = main.createDiv();
+    const progress = main.createEl('progress', { attr: { hidden: '', 'aria-label': 'Установка компонентов' } });
+    const ready = main.createDiv();
+    ready.hidden = true;
+    const sourcePanel = ready.createDiv();
+    const authPanel = ready.createDiv();
+    const status = authPanel.createEl('p', { attr: { 'aria-live': 'polite' } });
+    let readyShown = false;
+    let refreshGeneration = 0;
+
+    const watch = async (job, generation) => {
+      installation.empty();
+      const cancel = installation.createEl('button', { text: 'Отменить установку', attr: { type: 'button' } });
+      cancel.addEventListener('click', () => {
+        cancel.disabled = true;
+        job.controller.abort();
+        dependencies.setText('Останавливаем установку…');
+      });
+      const render = () => {
+        if (!dependencies.isConnected || generation !== refreshGeneration || job.controller.signal.aborted) return;
+        const event = job.progress;
+        dependencies.setText(event ? setupStages[event.stage] + ' · ' + componentTitles[event.kind] : 'Подготовка установки…');
+        progress.hidden = !event;
+        if (event) {
+          progress.max = event.total;
+          progress.value = event.bytes;
+        }
+      };
+      render();
+      const timer = setInterval(render, 125);
+      let message;
+      try { await job.promise; }
+      catch (error) { message = setupErrors[error.code] || errors[error.code] || setupErrors.setup_unavailable; }
+      finally { clearInterval(timer); }
+      if (dependencies.isConnected && generation === refreshGeneration) await refreshDependencies(message);
+    };
+
+    const refreshDependencies = async (message = '') => {
+      const generation = ++refreshGeneration;
+      if (plugin.componentSetup) { await watch(plugin.componentSetup, generation); return; }
+      dependencies.setText('Проверка компонентов AI Journal…');
+      progress.hidden = true;
       try {
-        await plugin.runtime(recheck);
-        dependencies.setText('Зависимости готовы.');
-        installation.hidden = true;
+        const report = await plugin.componentReport();
+        if (!dependencies.isConnected || generation !== refreshGeneration) return;
+        installation.empty();
+        if (report.missing.length === 0) {
+          plugin.runtimeCheck = Promise.resolve({ root: report.root, node: report.node, python: report.python });
+          dependencies.setText(message ? message + ' Компоненты готовы.' : 'Компоненты готовы.');
+          ready.hidden = false;
+          if (!readyShown) {
+            readyShown = true;
+            openReady();
+          }
+          return;
+        }
+        ready.hidden = true;
+        plugin.runtimeCheck = null;
+        const setup = plugin.setupModule(report.root);
+        const specs = report.missing.map(kind => setup.packageFor(kind));
+        const labels = report.missing.map(kind => componentTitles[kind]).join(' и ');
+        dependencies.setText((message ? message + ' ' : '') + 'Не найдены совместимые компоненты: ' + labels + '.');
+        if (specs.some(spec => !spec)) {
+          installation.createEl('p', { text: 'Для этой архитектуры автоматическая установка недоступна. Установите совместимые компоненты по инструкции.' });
+          return;
+        }
+        const bytes = specs.reduce((sum, spec) => sum + spec.bytes, 0);
+        installation.createEl('p', { text: 'Будут загружены ' + specs.map(spec => componentTitles[spec.kind] + ' ' + spec.version).join(' и ')
+          + ' с официальных сайтов в локальную папку AI Journal. Системные установки останутся нетронутыми.' });
+        const install = installation.createEl('button', { cls: 'mod-cta',
+          text: 'Установить необходимые компоненты · ' + downloadSize(bytes), attr: { type: 'button' } });
+        install.addEventListener('click', () => {
+          install.disabled = true;
+          try { void watch(plugin.installComponents(report.missing), generation); }
+          catch (error) { install.disabled = false; dependencies.setText(errors[error.code] || setupErrors.setup_unavailable); }
+        });
       } catch (error) {
-        dependencies.setText(launchErrors[error.code] ?? 'Не удалось проверить зависимости.');
-        installation.hidden = error.code === 'bundle_unavailable';
-        installation.open = !installation.hidden;
+        if (!dependencies.isConnected || generation !== refreshGeneration) return;
+        ready.hidden = true;
+        installation.empty();
+        dependencies.setText(launchErrors[error.code] ?? 'Не удалось проверить компоненты.');
       }
     };
-    new Setting(main).setName('Зависимости')
-      .addButton(button => button.setButtonText('Проверить снова').onClick(() => refreshDependencies(true)));
-    void refreshDependencies();
-    const status = main.createEl('p', { attr: { 'aria-live': 'polite' } });
+    new Setting(main).setName('Компоненты')
+      .addButton(button => button.setButtonText('Проверить снова').onClick(() => refreshDependencies()));
     const authDetails = advanced.createEl('p', { attr: { 'aria-live': 'polite' } });
     let authAction = false;
-    status.setText('Проверка подключения ChatGPT…');
-    void plugin.execute('status', event => {
-      if (!status.isConnected || authAction) return;
-      if (event.type === 'auth') status.setText(event.connected ? 'ChatGPT подключён' : 'ChatGPT не подключён');
-      else status.setText('Не удалось проверить подключение ChatGPT.');
-    }).catch(() => { if (status.isConnected && !authAction) status.setText('Не удалось проверить подключение ChatGPT.'); });
+    let signInButton, signOutButton;
+    const showAuth = connected => {
+      status.setText(connected ? 'ChatGPT подключён' : 'ChatGPT не подключён');
+      signInButton.buttonEl.style.display = connected ? 'none' : '';
+      signOutButton.buttonEl.style.display = connected ? '' : 'none';
+    };
     const perform = async action => {
-      if (plugin.running) return;
+      if (plugin.running || plugin.componentSetup) return;
       authAction = true;
       plugin.running = true;
       try {
@@ -1420,9 +1513,10 @@ class JournalSettings extends PluginSettingTab {
         } else if (action === 'check') {
           authDetails.setText('Python, OpenAI SDK и DPAPI доступны');
         } else if (evidence?.remoteRevoked === false) {
+          showAuth(false);
           status.setText('Локальный сеанс завершён. Удалённый отзыв не подтверждён.');
         } else {
-          status.setText(evidence?.connected ? 'ChatGPT подключён' : 'ChatGPT не подключён');
+          showAuth(Boolean(evidence?.connected));
         }
       } catch (error) {
         status.setText(action === 'login' ? 'Вход не завершён. Подробности в расширенных настройках.' : errors.request_failed);
@@ -1433,23 +1527,41 @@ class JournalSettings extends PluginSettingTab {
     };
     new Setting(advanced).setName('Диагностика зависимостей')
       .addButton(button => button.setButtonText('Проверить').onClick(() => perform('check')));
-    new Setting(main).setName('Аккаунт ChatGPT')
-      .addButton(button => button.setButtonText('Статус').onClick(() => perform('status')))
-      .addButton(button => button.setButtonText('Войти через ChatGPT').onClick(() => perform('login')))
-      .addButton(button => button.setButtonText('Выйти').onClick(() => perform('logout')));
+    new Setting(authPanel).setName('Аккаунт ChatGPT')
+      .addButton(button => { signInButton = button.setButtonText('Войти через ChatGPT').onClick(() => perform('login')); })
+      .addButton(button => { signOutButton = button.setButtonText('Выйти').onClick(() => perform('logout')); });
+    signInButton.buttonEl.style.display = 'none';
+    signOutButton.buttonEl.style.display = 'none';
+    new Setting(advanced).setName('Подключение ChatGPT')
+      .addButton(button => button.setButtonText('Проверить состояние').onClick(() => perform('status')));
     const usageUrl = 'https://chatgpt.com/settings/usage';
-    const usageLink = main.createEl('a', { text: 'Лимиты и кредиты ChatGPT', attr: { href: usageUrl } });
+    const usageLink = authPanel.createEl('a', { text: 'Лимиты и кредиты ChatGPT', attr: { href: usageUrl } });
     usageLink.addEventListener('click', event => {
       event.preventDefault();
       void shell.openExternal(usageUrl);
     });
     new Setting(advanced).setName('Испытательные режимы')
       .addButton(button => button.setButtonText('Открыть испытания').onClick(() => new JournalWindow(plugin, true).open()));
-    if (plugin.isTestVault(true) || plugin.hostVault()) {
-      const sourceStatus = main.createEl('p', { attr: { 'aria-live': 'polite' } });
-      this.displayReal(sourceStatus, advanced);
-      return;
-    }
+    const showAuthUnavailable = () => {
+      status.setText('Не удалось проверить подключение ChatGPT.');
+      signInButton.buttonEl.style.display = '';
+    };
+    const openReady = () => {
+      if (plugin.isTestVault(true) || plugin.hostVault()) {
+        const sourceStatus = sourcePanel.createEl('p', { attr: { 'aria-live': 'polite' } });
+        this.displayReal(sourceStatus, advanced);
+      } else {
+        sourcePanel.createEl('p', { text: 'Для локального экспорта откройте основной Vault. Здесь доступны синтетические испытания.' });
+      }
+      status.setText('Проверка подключения ChatGPT…');
+      void plugin.execute('status', event => {
+        if (!status.isConnected || authAction) return;
+        if (event.type === 'auth') showAuth(event.connected);
+        else showAuthUnavailable();
+      }).catch(() => { if (status.isConnected && !authAction) showAuthUnavailable(); });
+    };
+    void refreshDependencies();
+    if (!plugin.isTestVault(false)) return;
     advanced.createEl('h3', { text: 'Разрешённые синтетические проекты' });
     for (const [key, label] of Object.entries(projects)) {
       new Setting(advanced).setName(label).addToggle(toggle => toggle.setValue(plugin.settings.selected.includes(key))
@@ -1461,7 +1573,6 @@ class JournalSettings extends PluginSettingTab {
           await plugin.saveData(plugin.settings);
         }));
     }
-    main.createEl('p', { text: 'Для локального экспорта откройте основной Vault. Здесь доступны синтетические испытания.' });
   }
 }
 
@@ -1494,15 +1605,61 @@ module.exports = class AIJournalPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  async resolveRuntime() {
+  setupModule(root) {
+    return require(path.join(root, 'obsidian', 'runtime_setup.cjs'));
+  }
+
+  async componentReport() {
     const vault = realpathSync.native(this.app.vault.adapter.getBasePath());
-    const installed = path.join(vault, this.app.vault.configDir || '.obsidian', 'plugins', 'ai-journal', 'bundle');
-    if (!runtimeFiles(installed)) throw launchError('bundle_unavailable');
-    const [node, python] = await Promise.all([
-      compatibleRuntime('node', vault, installed, process.env),
-      compatibleRuntime('python', vault, installed, process.env),
-    ]);
-    return { root: installed, node, python };
+    const root = path.join(vault, this.app.vault.configDir || '.obsidian', 'plugins', 'ai-journal', 'bundle');
+    if (!runtimeFiles(root)) throw launchError('bundle_unavailable');
+    const kinds = ['python', 'node'];
+    const entries = await Promise.all(kinds.map(async kind => {
+      const current = await compatibleRuntime(kind, vault, root, process.env);
+      if (current || !process.env.LOCALAPPDATA) return [kind, current];
+      const managed = await this.setupModule(root).findManaged(kind, vault, process.env);
+      if (managed && await probeRuntime(kind, managed, root, process.env)) return [kind, managed];
+      return [kind, null];
+    }));
+    return { vault, root, ...Object.fromEntries(entries), missing: entries.filter(([, file]) => !file).map(([kind]) => kind) };
+  }
+
+  async resolveRuntime() {
+    const { root, node, python } = await this.componentReport();
+    if (!node || !python) throw launchError(node ? 'python_unavailable' : 'node_unavailable');
+    return { root, node, python };
+  }
+
+  installComponents(approved) {
+    if (this.componentSetup) return this.componentSetup;
+    if (this.running) throw launchError('review_busy');
+    const controller = new AbortController();
+    const job = { controller, progress: null, promise: null };
+    this.componentSetup = job;
+    job.promise = this.componentReport().then(async report => {
+      const setup = this.setupModule(report.root);
+      for (const kind of report.missing) {
+        if (!approved.includes(kind)) throw launchError('setup_plan_changed');
+      }
+      for (const kind of report.missing) {
+        const spec = setup.packageFor(kind);
+        if (!spec) throw launchError('setup_unavailable');
+        await setup.installRuntime(spec, {
+          vault: report.vault, env: process.env, signal: controller.signal,
+          helper: path.join(report.root, 'obsidian', 'runtime_setup.ps1'),
+          progress: event => { job.progress = event; },
+          probe: (name, file) => probeRuntime(name, file, report.root, process.env),
+        });
+      }
+    }).finally(() => {
+      this.componentSetup = null;
+      this.runtimeCheck = null;
+    });
+    return job;
+  }
+
+  onunload() {
+    this.componentSetup?.controller.abort();
   }
 
   runtime(recheck = false) {

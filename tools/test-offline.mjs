@@ -7,7 +7,7 @@ if (python.status !== 0) throw new Error('Python 3.13 must be available on PATH.
 const env = { ...process.env, AI_JOURNAL_TEST_PYTHON: python.stdout.trim(), PYTHONDONTWRITEBYTECODE: '1' };
 const suites = [
   [env.AI_JOURNAL_TEST_PYTHON, ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v']],
-  [process.execPath, ['--test', 'obsidian/desktop.test.mjs']],
+  [process.execPath, ['--test', 'obsidian/desktop.test.mjs', 'obsidian/runtime_setup.test.mjs']],
   [process.execPath, ['research/siwc_trial.mjs', '--self-test']],
 ];
 for (const [command, args] of suites) {

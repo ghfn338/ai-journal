@@ -3,6 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realTrial } from './real_worker.mjs';
+import { moduleArgs } from './python_runtime.mjs';
 import { authFailure, authStatus, checkProtection, prepareProfile, publicError, signIn, signOut, withAccess } from './auth.mjs';
 import { check, loadSdk, responsesUrl, sdkProbe } from '../research/siwc_transport.mjs';
 
@@ -38,7 +39,7 @@ function childEnv() {
 function previewLabels(python, selection, ids) {
   const { vault, computer, raw_root, account, project, chat_ids } = selection;
   return new Promise(resolve => {
-    const child = execFile(python, ['-E', '-s', '-B', '-m', 'obsidian.preview'], {
+    const child = execFile(python, moduleArgs(repository, 'obsidian.preview'), {
       cwd: repository, env: childEnv(), encoding: 'utf8', windowsHide: true,
       timeout: 15_000, maxBuffer: 160 * 1024,
     }, (error, output) => {
@@ -78,8 +79,8 @@ export async function updateDesktop({ python, root, selected, cloud = false, fet
   check(!selected.includes('coolant-pump-trial') || selected.length === 1,
     'Select the pump trial by itself');
   const OpenAI = await loadSdk();
-  const args = ['-E', '-s', '-B', '-m', 'ai_journal.desktop', '--root', root,
-    ...(cloud ? ['--cloud'] : []), ...selected];
+  const args = moduleArgs(repository, 'ai_journal.desktop', '--root', root,
+    ...(cloud ? ['--cloud'] : []), ...selected);
   const child = spawn(python, args, { cwd: repository, env: childEnv(), windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.on('error', () => {});
@@ -171,7 +172,7 @@ async function main() {
           const input = (await control.next()).value;
           const review = action === 'review-local';
           const module = review ? 'ai_journal.desktop_review' : 'obsidian.summary';
-          const result = spawnSync(python, ['-E', '-s', '-B', '-m', module, root], {
+          const result = spawnSync(python, moduleArgs(repository, module, root), {
             input: JSON.stringify(input) + '\n', cwd: repository, env: childEnv(), windowsHide: true,
             encoding: 'utf8', timeout: 30_000, maxBuffer: review ? 512 * 1024 + 1 : 64 * 1024,
           });

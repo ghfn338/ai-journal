@@ -1148,3 +1148,40 @@ test('attention window presents evidence, retains a deferred item, and confirms 
   await click('Повторить публикацию');
   assert.ok(has('Решение сохранено. Страницы Obsidian обновлены.'));
 });
+
+
+test('first-run installation downloads only the missing component and immediately rechecks it', async () => {
+  const ctx = { module: { exports: {} }, process: { env: { PATH: 'C:\\Existing', LOCALAPPDATA: 'C:\\Local' } },
+    AbortController, require: name => {
+      if (name === 'obsidian') return { Plugin: class {}, PluginSettingTab: class {}, Modal: class {} };
+      if (name === 'node:path') return win32;
+      if (name === 'node:fs') return {
+        realpathSync: { native: value => value },
+        statSync: file => ({ isFile: () => file === 'C:\\Existing\\python.exe' || file.includes('\\bundle\\') }),
+      };
+      if (name === 'node:child_process') return {
+        execFile: (exe, args, opt, cb) => cb(null, exe.endsWith('python.exe') ? '3.13.3' : 'v26.15.1'),
+      };
+      if (name === 'electron') return {};
+      throw new Error(name);
+    } };
+  runInNewContext(pluginCode, ctx);
+  const plugin = new ctx.module.exports();
+  plugin.app = { vault: { adapter: { getBasePath: () => 'C:\\Vault' } } };
+  let installed;
+  const fetched = [];
+  plugin.setupModule = () => ({
+    packageFor: kind => ({ kind }),
+    findManaged: async kind => kind === 'node' ? installed : null,
+    installRuntime: async spec => { fetched.push(spec.kind); installed = 'C:\\Local\\node.exe'; },
+  });
+  const before = await plugin.componentReport();
+  assert.deepEqual([...before.missing], ['node']);
+  assert.equal(before.python, 'C:\\Existing\\python.exe');
+  await plugin.installComponents(before.missing).promise;
+  const after = await plugin.runtime();
+  assert.equal(after.node, 'C:\\Local\\node.exe');
+  assert.equal(after.python, before.python);
+  await plugin.installComponents([]).promise;
+  assert.deepEqual(fetched, ['node']);
+});

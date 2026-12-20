@@ -6,6 +6,7 @@ LICENSE
 README.md
 RELEASE-0.1.3.md
 RELEASE-0.1.4.md
+RELEASE-0.1.5.md
 SECURITY.md
 SUBMISSION.txt
 ai_journal/__init__.py
@@ -47,6 +48,17 @@ docs/spec.md
 docs/tasks.md
 docs/test-plan.md
 docs/test-verification.md
+docs/windows-first-run.md
+docs/windows-quickstart.md
+docs/windows-guide/01-plugins.png
+docs/windows-guide/02-components.png
+docs/windows-guide/03-install-progress.png
+docs/windows-guide/04-source-and-signin.png
+docs/windows-guide/05-choose-chats.png
+docs/windows-guide/06-consent.png
+docs/windows-guide/07-knowledge-base.png
+docs/windows-guide/08-review.png
+docs/windows-guide/09-review-version.png
 obsidian/README.md
 obsidian/auth.mjs
 obsidian/desktop.test.mjs
@@ -56,6 +68,10 @@ obsidian/preview.py
 obsidian/manifest.json
 obsidian/real_worker.mjs
 obsidian/worker.mjs
+obsidian/python_runtime.mjs
+obsidian/runtime_setup.cjs
+obsidian/runtime_setup.ps1
+obsidian/runtime_setup.test.mjs
 research/.gitignore
 research/package-lock.json
 research/package.json
