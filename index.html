@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#15131b">
   <meta name="description" content="AI Journal превращает выбранные переписки ChatGPT в базу знаний Obsidian с версиями, источниками и дневником.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' https://mc.yandex.ru https://yastatic.net; img-src 'self' data: https://mc.yandex.ru; connect-src 'self' https://mc.yandex.ru; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>AI Journal — решения из ChatGPT в Obsidian</title>
   <link rel="icon" href="data:,">
@@ -157,11 +157,12 @@
       <summary>Аналитика</summary>
       <p id="analytics-status">Аналитика отключена.</p>
       <div id="analytics-controls" hidden>
-        <p>С согласия отправляются только события посещения и переходов. В запросах нет текста переписок, идентификаторов посетителя или адреса предыдущей страницы. Приёмник может видеть сетевой адрес, как при обычном запросе.</p>
-        <a id="analytics-policy" href="">Политика аналитики ↗</a>
+        <p>После согласия Яндекс Метрика получает адрес страницы и источник перехода, если он доступен, время посещения, технические сведения о браузере, ОС и устройстве, IP-адрес, идентификаторы на основе cookie и события просмотра, инструкции, скачивания и обратной связи. Эти данные используются для оценки посещаемости и доли визитов с нажатием на скачивание.</p>
+        <p>Лендинг не передаёт содержимое переписок, заметки, токены авторизации или локальные пути. Запись экрана, карта кликов, электронная коммерция и автоматическое отслеживание ссылок отключены. Согласие можно отозвать здесь. Отзыв прекращает новый сбор и не удаляет ранее переданные данные.</p>
+        <a href="https://yandex.ru/support/metrica/ru/code/data-collected">Какие данные собирает Метрика ↗</a>
         <div class="actions">
           <button class="button primary" id="analytics-allow" type="button">Разрешить</button>
-          <button class="button secondary" id="analytics-deny" type="button">Отключить</button>
+          <button class="button secondary" id="analytics-deny" type="button">Не разрешать</button>
         </div>
       </div>
     </details>
