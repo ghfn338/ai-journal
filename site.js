@@ -41,6 +41,8 @@ function analytics() {
   const goals = new Set(["page_visit", "guide_open", "download_click", "feedback_click"]);
   const recorded = new Set();
   const queued = new Set();
+  const optOutFlag = "disableYaCounter" + counter;
+  window[optOutFlag] = true;
   let tag, ready = false;
   let allowed = readChoice() === grant;
 
@@ -70,6 +72,7 @@ function analytics() {
 
   function start() {
     if (tag || !allowed) return;
+    window[optOutFlag] = false;
     updateStatus("Аналитика разрешена.");
     const script = document.createElement("script");
     script.src = "https://mc.yandex.ru/metrika/tag.js";
@@ -102,6 +105,7 @@ function analytics() {
     allowed = false;
     queued.clear();
     if (ready) window.ym(counter, "destruct");
+    window[optOutFlag] = true;
     ready = false;
     const loadedOrPending = Boolean(tag);
     tag?.remove();
